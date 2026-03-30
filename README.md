@@ -19,7 +19,7 @@ SSL 证书自动部署工具 - Go 语言版本
 ### Linux 一键安装（推荐）
 
 ```bash
-curl -fsSL https://gitee.com/vk1688/vk-ssl-auto-deploy-go/raw/master/install.sh | bash
+curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh | bash
 ```
 
 脚本会自动完成以下操作：
@@ -56,7 +56,7 @@ systemctl stop vk-ssl-auto-deploy && systemctl disable vk-ssl-auto-deploy && rm 
 
 如果不想使用一键脚本，也可以手动安装：
 
-1. 从 [Releases](https://gitee.com/vk1688/vk-ssl-auto-deploy-go/releases) 页面下载对应平台的可执行文件：
+1. 从 [Releases](https://gitee.com/vk168/vk-ssl-auto-deploy-go/releases) 页面下载对应平台的可执行文件：
 
    - `vk-ssl-auto-deploy-linux-amd64` - Linux x86_64
    - `vk-ssl-auto-deploy-linux-arm64` - Linux ARM64
@@ -113,7 +113,7 @@ chmod +x vk-ssl-auto-deploy-linux-amd64
 
 ```bash
 # 克隆项目
-git clone https://gitee.com/vk1688/vk-ssl-auto-deploy-go.git
+git clone https://gitee.com/vk168/vk-ssl-auto-deploy-go.git
 cd vk-ssl-auto-deploy-go
 
 # 下载依赖
