@@ -1,0 +1,28 @@
+# 开发文件
+.git
+.gitignore
+.vscode
+.idea
+
+# 测试和构建
+test/
+tests/
+*.test.js
+*.spec.js
+
+# 日志
+logs/
+*.log
+npm-debug.log*
+
+# 依赖
+node_modules/
+
+# 证书文件（不上传到npm）
+cert/*
+!cert/.gitkeep
+
+# 临时文件
+tmp/
+temp/
+*.tmp

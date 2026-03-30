@@ -1,0 +1,11 @@
+.DS_Store
+
+node_modules/
+package-lock.json
+
+# 证书文件目录
+vk-cert/
+
+.github/
+.claude/
+releases/

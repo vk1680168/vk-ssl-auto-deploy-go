@@ -1,0 +1,9 @@
+{
+  "key": "",
+  "certSaveDir": "/vk-cert",
+  "nginxDir": "",
+  "domains": [],
+  "callbackCommand": [],
+  "password": "admin@123456",
+  "callbackIpWhitelist": []
+}

@@ -1,0 +1,200 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"vk-ssl-auto-deploy-go/internal/config"
+	"vk-ssl-auto-deploy-go/internal/util"
+)
+
+// NginxService Nginx服务
+type NginxService struct {
+	config *config.Config
+}
+
+// NewNginxService 创建Nginx服务
+func NewNginxService(cfg *config.Config) *NginxService {
+	return &NginxService{
+		config: cfg,
+	}
+}
+
+// NginxResult Nginx操作结果
+type NginxResult struct {
+	Success bool   `json:"success"`
+	Message string `json:"message"`
+	Output  string `json:"output,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// Reload 重载Nginx配置
+func (s *NginxService) Reload() *NginxResult {
+	nginxDir := s.config.GetNginxDir()
+	if nginxDir == "" || strings.TrimSpace(nginxDir) == "" {
+		util.LogDim("[Nginx重载] 未配置nginxDir，跳过重载")
+		return &NginxResult{
+			Success: true,
+			Message: "未配置nginxDir",
+		}
+	}
+
+	// 构建命令
+	nginxCommand := fmt.Sprintf("%s -s reload", nginxDir)
+
+	util.LogInfo("[Nginx重载] 执行命令: %s", nginxCommand)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, nginxDir, "-s", "reload")
+	cmd.Dir = filepath.Dir(nginxDir)
+
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		util.LogError("[Nginx重载] 失败: %v", err)
+		return &NginxResult{
+			Success: false,
+			Message: "Nginx重载失败",
+			Error:   err.Error(),
+			Output:  string(output),
+		}
+	}
+
+	util.LogSuccess("[Nginx重载] 成功")
+	if len(output) > 0 {
+		util.LogDim("[输出] %s", strings.TrimSpace(string(output)))
+	}
+
+	return &NginxResult{
+		Success: true,
+		Message: "Nginx重载成功",
+		Output:  string(output),
+	}
+}
+
+// TestWithPath 使用指定路径测试Nginx配置
+func (s *NginxService) TestWithPath(nginxPath string) *NginxResult {
+	nginxDir := strings.TrimSpace(nginxPath)
+	if nginxDir == "" {
+		return &NginxResult{
+			Success: false,
+			Message: "未指定Nginx路径",
+		}
+	}
+
+	return s.testNginx(nginxDir)
+}
+
+// Test 测试Nginx配置（使用配置文件中的路径）
+func (s *NginxService) Test() *NginxResult {
+	nginxDir := s.config.GetNginxDir()
+	if nginxDir == "" || strings.TrimSpace(nginxDir) == "" {
+		return &NginxResult{
+			Success: false,
+			Message: "未配置nginxDir",
+		}
+	}
+
+	return s.testNginx(nginxDir)
+}
+
+func (s *NginxService) testNginx(nginxDir string) *NginxResult {
+	if _, err := os.Stat(nginxDir); os.IsNotExist(err) {
+		return &NginxResult{
+			Success: false,
+			Message: fmt.Sprintf("Nginx可执行文件不存在: %s", nginxDir),
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, nginxDir, "-t")
+	cmd.Dir = filepath.Dir(nginxDir)
+
+	output, err := cmd.CombinedOutput()
+	outputStr := string(output)
+
+	if err != nil {
+		return &NginxResult{
+			Success: false,
+			Message: "Nginx配置测试失败",
+			Error:   err.Error(),
+			Output:  outputStr,
+		}
+	}
+
+	if strings.Contains(outputStr, "syntax is ok") && strings.Contains(outputStr, "successful") {
+		return &NginxResult{
+			Success: true,
+			Message: "Nginx配置测试通过",
+			Output:  outputStr,
+		}
+	}
+
+	return &NginxResult{
+		Success: true,
+		Message: "Nginx配置测试完成",
+		Output:  outputStr,
+	}
+}
+
+// ExecuteCallbackCommands 执行回调命令
+func (s *NginxService) ExecuteCallbackCommands() []NginxResult {
+	commands := s.config.GetCallbackCommand()
+	if len(commands) == 0 {
+		return nil
+	}
+
+	results := make([]NginxResult, 0, len(commands))
+
+	for _, cmd := range commands {
+		if cmd == "" || strings.TrimSpace(cmd) == "" {
+			continue
+		}
+
+		util.LogInfo("[回调命令] 执行: %s", cmd)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+
+		// 使用shell执行命令
+		var execCmd *exec.Cmd
+		if isWindows() {
+			execCmd = exec.CommandContext(ctx, "cmd", "/C", cmd)
+		} else {
+			execCmd = exec.CommandContext(ctx, "sh", "-c", cmd)
+		}
+
+		output, err := execCmd.CombinedOutput()
+		cancel()
+
+		if err != nil {
+			util.LogError("[回调命令] 执行失败: %v", err)
+			results = append(results, NginxResult{
+				Success: false,
+				Message: fmt.Sprintf("命令执行失败: %s", cmd),
+				Error:   err.Error(),
+				Output:  string(output),
+			})
+		} else {
+			util.LogSuccess("[回调命令] 执行成功")
+			results = append(results, NginxResult{
+				Success: true,
+				Message: fmt.Sprintf("命令执行成功: %s", cmd),
+				Output:  string(output),
+			})
+		}
+	}
+
+	return results
+}
+
+func isWindows() bool {
+	return os.PathSeparator == '\\' && os.PathListSeparator == ';'
+}

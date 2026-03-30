@@ -1,0 +1,535 @@
+package service
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"vk-ssl-auto-deploy-go/internal/client"
+	"vk-ssl-auto-deploy-go/internal/config"
+	"vk-ssl-auto-deploy-go/internal/util"
+)
+
+// CertService 证书服务
+type CertService struct {
+	config       *config.Config
+	apiClient    *client.WuyouAPIClient
+	nginxService *NginxService
+
+	isRunning bool
+	mu        sync.Mutex
+	lockFile  string
+}
+
+// NewCertService 创建证书服务
+func NewCertService(cfg *config.Config) *CertService {
+	return &CertService{
+		config:       cfg,
+		apiClient:    client.NewWuyouAPIClient(cfg),
+		nginxService: NewNginxService(cfg),
+		lockFile:     ".cert-deploy.lock",
+	}
+}
+
+// GetNginxService 获取Nginx服务
+func (s *CertService) GetNginxService() *NginxService {
+	return s.nginxService
+}
+
+// DeployResult 部署任务结果
+type DeployResult struct {
+	Success   bool             `json:"success"`
+	Message   string           `json:"message"`
+	StartTime time.Time        `json:"startTime"`
+	EndTime   time.Time        `json:"endTime"`
+	Duration  int              `json:"duration"`
+	Stats     DeployStats      `json:"stats"`
+	Details   []CertDeployInfo `json:"details"`
+	Nginx     *NginxResult     `json:"nginx,omitempty"`
+	Error     string           `json:"error,omitempty"`
+}
+
+// DeployStats 部署统计
+type DeployStats struct {
+	TotalCerts      int `json:"totalCerts"`
+	CheckedCerts    int `json:"checkedCerts"`
+	NeedUpdateCerts int `json:"needUpdateCerts"`
+	DownloadedCerts int `json:"downloadedCerts"`
+	FailedCerts     int `json:"failedCerts"`
+}
+
+// CertDeployInfo 证书部署信息
+type CertDeployInfo struct {
+	CertID        string   `json:"certId"`
+	Domains       []string `json:"domains"`
+	FileName      string   `json:"fileName"`
+	Reason        string   `json:"reason"`
+	RemainingDays int      `json:"remainingDays"`
+	Success       bool     `json:"success"`
+	SavedFiles    []string `json:"savedFiles,omitempty"`
+	Error         string   `json:"error,omitempty"`
+}
+
+// LocalCertInfo 本地证书信息
+type LocalCertInfo struct {
+	FileName      string    `json:"fileName"`
+	Domain        string    `json:"domain"`
+	Domains       []string  `json:"domains"`
+	Issuer        string    `json:"issuer"`
+	NotBefore     time.Time `json:"notBefore"`
+	NotAfter      time.Time `json:"notAfter"`
+	RemainingDays int       `json:"remainingDays"`
+	Status        string    `json:"status"`
+}
+
+// IsRunning 检查任务是否正在运行
+func (s *CertService) IsRunning() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isRunning
+}
+
+// acquireLock 尝试获取文件锁
+func (s *CertService) acquireLock() bool {
+	lockPath := filepath.Join(filepath.Dir(s.config.GetFilePath()), s.lockFile)
+	lockTimeout := 10 * time.Minute
+
+	// 检查锁文件是否存在
+	info, err := os.Stat(lockPath)
+	if err == nil {
+		// 检查锁文件是否超时
+		lockAge := time.Since(info.ModTime())
+		if lockAge > lockTimeout {
+			// 锁已超时，删除旧锁
+			util.LogWarning("[文件锁] 检测到超时的锁文件，已清理")
+			os.Remove(lockPath)
+		} else {
+			// 锁仍然有效
+			util.LogDim("[文件锁] 其他实例正在执行任务，跳过")
+			return false
+		}
+	}
+
+	// 创建锁文件
+	lockData := map[string]interface{}{
+		"pid":       os.Getpid(),
+		"startTime": time.Now().Format(time.RFC3339),
+		"hostname":  getHostname(),
+	}
+	data, _ := json.MarshalIndent(lockData, "", "  ")
+	if err := os.WriteFile(lockPath, data, 0644); err != nil {
+		util.LogError("[文件锁] 获取锁失败: %v", err)
+		return false
+	}
+
+	util.LogDim("[文件锁] 成功获取锁")
+	return true
+}
+
+// releaseLock 释放文件锁
+func (s *CertService) releaseLock() {
+	lockPath := filepath.Join(filepath.Dir(s.config.GetFilePath()), s.lockFile)
+	if err := os.Remove(lockPath); err != nil && !os.IsNotExist(err) {
+		util.LogError("[文件锁] 释放锁失败: %v", err)
+	} else {
+		util.LogDim("[文件锁] 锁已释放")
+	}
+}
+
+func getHostname() string {
+	hostname, err := os.Hostname()
+	if err != nil {
+		return "unknown"
+	}
+	return hostname
+}
+
+// GenerateFileName 根据域名列表生成文件名
+func GenerateFileName(domains []string) string {
+	if len(domains) == 0 {
+		return "unknown"
+	}
+
+	// 移除通配符并排序
+	cleanDomains := make([]string, 0, len(domains))
+	for _, d := range domains {
+		clean := strings.TrimPrefix(d, "*.")
+		cleanDomains = append(cleanDomains, clean)
+	}
+	sort.Strings(cleanDomains)
+	mainDomain := cleanDomains[0]
+
+	// 统计不同的主域名
+	uniqueDomains := make(map[string]bool)
+	for _, d := range cleanDomains {
+		uniqueDomains[d] = true
+	}
+
+	if len(uniqueDomains) == 1 {
+		return mainDomain
+	}
+	return fmt.Sprintf("%s-%d", mainDomain, len(uniqueDomains))
+}
+
+// GetCertDir 获取证书保存目录
+func (s *CertService) GetCertDir() string {
+	certDir := s.config.GetCertSaveDir()
+	if !filepath.IsAbs(certDir) {
+		certDir = filepath.Join(filepath.Dir(s.config.GetFilePath()), certDir)
+	}
+	return certDir
+}
+
+// SaveCertFiles 保存证书文件
+func (s *CertService) SaveCertFiles(fileName, certContent, keyContent string) error {
+	certDir := s.GetCertDir()
+
+	// 确保目录存在
+	if err := os.MkdirAll(certDir, 0755); err != nil {
+		return err
+	}
+
+	// 保存三个文件
+	crtFile := filepath.Join(certDir, fileName+".crt")
+	keyFile := filepath.Join(certDir, fileName+".key")
+	pemFile := filepath.Join(certDir, fileName+".pem")
+
+	if err := os.WriteFile(crtFile, []byte(certContent), 0644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(keyFile, []byte(keyContent), 0600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(pemFile, []byte(certContent), 0644); err != nil {
+		return err
+	}
+
+	util.LogSuccess("[证书保存] %s.crt, %s.key, %s.pem", fileName, fileName, fileName)
+	return nil
+}
+
+// GetLocalCertRemainingDays 获取本地证书剩余天数
+func (s *CertService) GetLocalCertRemainingDays(fileName string) int {
+	certDir := s.GetCertDir()
+	certPath := filepath.Join(certDir, fileName+".crt")
+
+	data, err := os.ReadFile(certPath)
+	if err != nil {
+		return -1
+	}
+
+	info, err := util.ParseCertificateInfo(string(data), fileName)
+	if err != nil {
+		return -1
+	}
+
+	return info.RemainingDays
+}
+
+// GetLocalCerts 获取本地证书列表
+func (s *CertService) GetLocalCerts() ([]LocalCertInfo, error) {
+	certDir := s.GetCertDir()
+
+	entries, err := os.ReadDir(certDir)
+	if os.IsNotExist(err) {
+		return []LocalCertInfo{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var certs []LocalCertInfo
+
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".crt") {
+			continue
+		}
+
+		fileName := strings.TrimSuffix(entry.Name(), ".crt")
+		certPath := filepath.Join(certDir, entry.Name())
+
+		data, err := os.ReadFile(certPath)
+		if err != nil {
+			continue
+		}
+
+		info, err := util.ParseCertificateInfo(string(data), fileName)
+		if err != nil {
+			continue
+		}
+
+		certs = append(certs, LocalCertInfo{
+			FileName:      fileName,
+			Domain:        info.Domain,
+			Domains:       info.Domains,
+			Issuer:        info.Issuer,
+			NotBefore:     info.NotBefore,
+			NotAfter:      info.NotAfter,
+			RemainingDays: info.RemainingDays,
+			Status:        info.Status,
+		})
+	}
+
+	// 按剩余天数排序
+	sort.Slice(certs, func(i, j int) bool {
+		return certs[i].RemainingDays < certs[j].RemainingDays
+	})
+
+	return certs, nil
+}
+
+// ExecuteDeployTask 执行证书自动部署任务
+func (s *CertService) ExecuteDeployTask() *DeployResult {
+	s.mu.Lock()
+	if s.isRunning {
+		s.mu.Unlock()
+		return &DeployResult{
+			Success: false,
+			Message: "任务正在执行中",
+		}
+	}
+
+	// 尝试获取文件锁
+	if !s.acquireLock() {
+		s.mu.Unlock()
+		return &DeployResult{
+			Success: false,
+			Message: "无法获取文件锁，其他实例正在执行",
+		}
+	}
+
+	s.isRunning = true
+	s.mu.Unlock()
+
+	startTime := time.Now()
+	util.LogInfo("────────────────────────────────────────────────────────────")
+	util.LogInfo("\n[任务开始] %s\n", startTime.Format("2006-01-02 15:04:05"))
+	util.LogInfo("────────────────────────────────────────────────────────────")
+
+	result := &DeployResult{
+		StartTime: startTime,
+		Stats:     DeployStats{},
+		Details:   []CertDeployInfo{},
+	}
+
+	defer func() {
+		s.mu.Lock()
+		s.isRunning = false
+		s.mu.Unlock()
+		s.releaseLock()
+
+		result.EndTime = time.Now()
+		result.Duration = int(result.EndTime.Sub(result.StartTime).Seconds())
+
+		util.LogInfo("────────────────────────────────────────────────────────────")
+		util.LogInfo("\n[任务结束] %s", result.EndTime.Format("2006-01-02 15:04:05"))
+		util.LogInfo("[任务耗时] %d 秒\n", result.Duration)
+		util.LogInfo("────────────────────────────────────────────────────────────")
+	}()
+
+	// 步骤1：获取证书列表
+	util.LogInfo("\n[步骤1] 获取证书列表...")
+	certListResp, err := s.apiClient.GetCertList(1, 10000)
+	if err != nil {
+		result.Message = fmt.Sprintf("获取证书列表失败: %v", err)
+		result.Error = err.Error()
+		return result
+	}
+
+	if certListResp.Code != 0 {
+		result.Message = fmt.Sprintf("获取证书列表失败: %s", certListResp.Msg)
+		return result
+	}
+
+	certList := certListResp.Data.Rows
+	result.Stats.TotalCerts = len(certList)
+	util.LogSuccess("[步骤1] 共获取 %d 个证书\n", len(certList))
+
+	if len(certList) == 0 {
+		result.Success = true
+		result.Message = "没有需要处理的证书"
+		return result
+	}
+
+	// 步骤2：检查本地证书，筛选需要更新的证书
+	util.LogInfo("[步骤2] 检查本地证书有效期...")
+	type certStatus struct {
+		cert          client.CertItem
+		fileName      string
+		remainingDays int
+	}
+
+	certStatusList := make([]certStatus, 0, len(certList))
+
+	for _, cert := range certList {
+		result.Stats.CheckedCerts++
+		fileName := GenerateFileName(cert.Domains)
+		remainingDays := s.GetLocalCertRemainingDays(fileName)
+
+		certStatusList = append(certStatusList, certStatus{
+			cert:          cert,
+			fileName:      fileName,
+			remainingDays: remainingDays,
+		})
+	}
+
+	// 按有效期排序
+	sort.Slice(certStatusList, func(i, j int) bool {
+		if certStatusList[i].remainingDays == -1 && certStatusList[j].remainingDays == -1 {
+			return false
+		}
+		if certStatusList[i].remainingDays == -1 {
+			return false
+		}
+		if certStatusList[j].remainingDays == -1 {
+			return true
+		}
+		return certStatusList[i].remainingDays > certStatusList[j].remainingDays
+	})
+
+	// 筛选需要更新的证书
+	var certsToUpdate []client.CertItem
+
+	for _, cs := range certStatusList {
+		if cs.remainingDays == -1 {
+			util.LogWarning("[需要下载] %s - 本地证书不存在", cs.fileName)
+			certsToUpdate = append(certsToUpdate, cs.cert)
+			result.Details = append(result.Details, CertDeployInfo{
+				CertID:        cs.cert.ID,
+				Domains:       cs.cert.Domains,
+				FileName:      cs.fileName,
+				Reason:        "本地证书不存在",
+				RemainingDays: -1,
+			})
+		} else if cs.remainingDays < 14 {
+			util.LogWarning("[需要更新] %s - 剩余有效期: %d 天", cs.fileName, cs.remainingDays)
+			certsToUpdate = append(certsToUpdate, cs.cert)
+			result.Details = append(result.Details, CertDeployInfo{
+				CertID:        cs.cert.ID,
+				Domains:       cs.cert.Domains,
+				FileName:      cs.fileName,
+				Reason:        fmt.Sprintf("有效期不足14天（剩余%d天）", cs.remainingDays),
+				RemainingDays: cs.remainingDays,
+			})
+		} else {
+			util.LogDim("[无需更新] %s - 剩余有效期: %d 天", cs.fileName, cs.remainingDays)
+		}
+	}
+
+	result.Stats.NeedUpdateCerts = len(certsToUpdate)
+	util.LogSuccess("[步骤2] 需要更新 %d 个证书\n", len(certsToUpdate))
+
+	if len(certsToUpdate) == 0 {
+		result.Success = true
+		result.Message = "所有证书均在有效期内，无需更新"
+		return result
+	}
+
+	// 步骤3：分批下载证书
+	util.LogInfo("[步骤3] 开始下载证书...")
+	batchSize := 100
+	var batches [][]client.CertItem
+
+	for i := 0; i < len(certsToUpdate); i += batchSize {
+		end := i + batchSize
+		if end > len(certsToUpdate) {
+			end = len(certsToUpdate)
+		}
+		batches = append(batches, certsToUpdate[i:end])
+	}
+
+	util.LogInfo("[步骤3] 共分 %d 批下载", len(batches))
+
+	for batchIndex, batch := range batches {
+		util.LogInfo("\n[批次 %d/%d] 下载 %d 个证书...", batchIndex+1, len(batches), len(batch))
+
+		certIDs := make([]string, len(batch))
+		for i, cert := range batch {
+			certIDs[i] = cert.ID
+		}
+
+		downloadResp, err := s.apiClient.DownloadCerts(certIDs)
+		if err != nil {
+			util.LogError("[批次 %d/%d] 下载失败: %v", batchIndex+1, len(batches), err)
+			result.Stats.FailedCerts += len(batch)
+
+			for _, cert := range batch {
+				for i, detail := range result.Details {
+					if detail.CertID == cert.ID {
+						result.Details[i].Error = err.Error()
+						break
+					}
+				}
+			}
+			continue
+		}
+
+		if downloadResp.Code != 0 {
+			util.LogError("[批次 %d/%d] 下载失败: %s", batchIndex+1, len(batches), downloadResp.Msg)
+			result.Stats.FailedCerts += len(batch)
+			continue
+		}
+
+		util.LogSuccess("[批次 %d/%d] 成功下载 %d 个证书", batchIndex+1, len(batches), len(downloadResp.Data.Certs))
+
+		// 保存证书文件
+		for _, certData := range downloadResp.Data.Certs {
+			fileName := GenerateFileName(certData.Domains)
+
+			if err := s.SaveCertFiles(fileName, certData.CertData.Pem, certData.CertData.Key); err != nil {
+				util.LogError("[保存失败] 证书ID: %s - %v", certData.ID, err)
+				result.Stats.FailedCerts++
+
+				for i, detail := range result.Details {
+					if detail.CertID == certData.ID {
+						result.Details[i].Error = err.Error()
+						break
+					}
+				}
+			} else {
+				result.Stats.DownloadedCerts++
+
+				for i, detail := range result.Details {
+					if detail.CertID == certData.ID {
+						result.Details[i].Success = true
+						result.Details[i].SavedFiles = []string{
+							fileName + ".crt",
+							fileName + ".key",
+							fileName + ".pem",
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+
+	util.LogSuccess("\n[步骤3] 证书下载完成 - 成功: %d, 失败: %d\n",
+		result.Stats.DownloadedCerts, result.Stats.FailedCerts)
+
+	// 步骤4：重载Nginx
+	if result.Stats.DownloadedCerts > 0 {
+		util.LogInfo("[步骤4] 重载Nginx配置...")
+		nginxResult := s.nginxService.Reload()
+		result.Nginx = nginxResult
+
+		if nginxResult.Success {
+			util.LogSuccess("[步骤4] Nginx重载成功\n")
+		} else {
+			util.LogError("[步骤4] Nginx重载失败\n")
+		}
+
+		// 执行回调命令
+		s.nginxService.ExecuteCallbackCommands()
+	}
+
+	result.Success = true
+	result.Message = fmt.Sprintf("任务完成 - 成功更新 %d 个证书", result.Stats.DownloadedCerts)
+
+	return result
+}
