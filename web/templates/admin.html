@@ -559,6 +559,8 @@
             color: #ccc;
             line-height: 1.6;
             margin-bottom: 25px;
+            white-space: pre-wrap;
+            word-break: break-word;
             font-size: 1.05em;
         }
 
@@ -933,8 +935,10 @@
                     addLog('Nginx 路径测试成功', 'success');
                     showAlert('测试成功', result.msg || 'Nginx 配置测试通过', 'success');
                 } else {
-                    addLog('Nginx 路径测试失败: ' + result.msg, 'error');
-                    showAlert('测试失败', result.msg, 'error');
+                    const detail = result.output || result.error || '';
+                    const fullMsg = detail ? result.msg + '\n' + detail : result.msg;
+                    addLog('Nginx 路径测试失败: ' + fullMsg, 'error');
+                    showAlert('测试失败', fullMsg, 'error');
                 }
             } catch (error) {
                 if (error.message !== '未设置密码' && error.message !== '密码验证失败') {

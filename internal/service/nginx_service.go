@@ -160,7 +160,15 @@ func (s *NginxService) DetectNginxPath() *NginxResult {
 			}
 		}
 	} else {
+		// 尝试 which
 		if out, err := exec.Command("which", "nginx").Output(); err == nil {
+			p := strings.TrimSpace(string(out))
+			if p != "" {
+				candidates = append(candidates, p)
+			}
+		}
+		// 兜底: 通过 shell 执行 command -v（比 which 更通用）
+		if out, err := exec.Command("sh", "-c", "command -v nginx").Output(); err == nil {
 			p := strings.TrimSpace(string(out))
 			if p != "" {
 				candidates = append(candidates, p)
@@ -190,8 +198,8 @@ func (s *NginxService) DetectNginxPath() *NginxResult {
 			continue
 		}
 
-		result := s.testNginx(p)
-		if result.Success {
+		// 用 -v 验证是否为有效的nginx可执行文件（不需要root权限，不依赖配置文件）
+		if s.verifyNginxBinary(p) {
 			return &NginxResult{
 				Success: true,
 				Message: fmt.Sprintf("自动检测成功，Nginx路径: %s", p),
@@ -204,6 +212,19 @@ func (s *NginxService) DetectNginxPath() *NginxResult {
 		Success: false,
 		Message: "未能自动检测到Nginx可执行文件，请手动输入路径",
 	}
+}
+
+// verifyNginxBinary 通过 nginx -v 验证是否为有效的nginx二进制文件
+func (s *NginxService) verifyNginxBinary(path string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, path, "-v")
+	output, err := cmd.CombinedOutput()
+	outputStr := string(output)
+
+	// nginx -v 将版本信息输出到 stderr，CombinedOutput 可以捕获
+	return err == nil && strings.Contains(strings.ToLower(outputStr), "nginx")
 }
 
 // ExecuteCallbackCommands 执行回调命令
