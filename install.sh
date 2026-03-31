@@ -53,24 +53,117 @@ if [ "$IS_UPGRADE" = true ]; then
 fi
 
 # ========== 释放端口 6001 ==========
-kill_port() {
+get_port_pids() {
+    local pids=""
+    if command -v lsof &>/dev/null; then
+        pids=$(lsof -t -i:"$PORT" 2>/dev/null || true)
+    fi
+    if [ -z "$pids" ]; then
+        pids=$(ss -tlnp "sport = :$PORT" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' || true)
+    fi
+    echo "$pids"
+}
+
+port_is_free() {
     local pids
-    pids=$(lsof -t -i:"$PORT" 2>/dev/null || ss -tlnp "sport = :$PORT" 2>/dev/null | grep -oP 'pid=\K[0-9]+' || true)
-    if [ -n "$pids" ]; then
-        warn "端口 $PORT 被以下进程占用，正在强制释放..."
+    pids=$(get_port_pids)
+    [ -z "$pids" ]
+}
+
+stop_service_for_pid() {
+    local pid="$1"
+    local svc=""
+    svc=$(systemctl status "$pid" 2>/dev/null | head -1 | sed -n 's/.*● \([^ ]*\).*/\1/p' || true)
+    if [ -z "$svc" ]; then
+        svc=$(sed -n 's|.*system\.slice/\([^;]*\.service\).*|\1|p' /proc/"$pid"/cgroup 2>/dev/null | head -1 || true)
+    fi
+    if [ -n "$svc" ]; then
+        svc="${svc%.service}.service"
+        if [ "$svc" != "${SERVICE_NAME}.service" ]; then
+            warn "  -> 进程 PID=$pid 由 $svc 守护，正在停止该服务..."
+            systemctl stop "$svc" 2>/dev/null || true
+            systemctl disable "$svc" 2>/dev/null || true
+            return 0
+        fi
+    fi
+    return 1
+}
+
+kill_port() {
+    if port_is_free; then
+        info "端口 $PORT 未被占用"
+        return
+    fi
+
+    warn "端口 $PORT 被占用，正在强制释放..."
+
+    # 第一步：停止本服务（如果正在运行）
+    systemctl stop "${SERVICE_NAME}" 2>/dev/null || true
+    systemctl kill "${SERVICE_NAME}" 2>/dev/null || true
+    sleep 1
+    if port_is_free; then
+        info "端口 $PORT 已释放（停止本服务后）"
+        return
+    fi
+
+    # 第二步：识别并停止守护该进程的其他 systemd 服务
+    local pids
+    pids=$(get_port_pids)
+    for pid in $pids; do
+        stop_service_for_pid "$pid" || true
+    done
+    sleep 1
+    if port_is_free; then
+        info "端口 $PORT 已释放（停止守护服务后）"
+        return
+    fi
+
+    # 第三步：循环 kill，最多重试 5 轮（处理守护进程反复拉起的情况）
+    local attempt=0
+    local max_attempts=5
+    while [ $attempt -lt $max_attempts ]; do
+        attempt=$((attempt + 1))
+        pids=$(get_port_pids)
+        if [ -z "$pids" ]; then
+            info "端口 $PORT 已释放"
+            return
+        fi
+
         for pid in $pids; do
-            local pname
+            local pname ppid_val
             pname=$(ps -p "$pid" -o comm= 2>/dev/null || echo "unknown")
-            warn "  -> 终止进程 PID=$pid ($pname)"
+            ppid_val=$(ps -p "$pid" -o ppid= 2>/dev/null | tr -d ' ' || echo "")
+            warn "  -> [第${attempt}轮] 终止进程 PID=$pid ($pname)"
+
+            stop_service_for_pid "$pid" 2>/dev/null || true
+
+            if [ -n "$ppid_val" ] && [ "$ppid_val" -gt 1 ] 2>/dev/null; then
+                local ppname
+                ppname=$(ps -p "$ppid_val" -o comm= 2>/dev/null || echo "unknown")
+                warn "  -> 终止父进程 PID=$ppid_val ($ppname)"
+                kill -9 "$ppid_val" 2>/dev/null || true
+            fi
+
+            kill -15 "$pid" 2>/dev/null || true
+            sleep 1
             kill -9 "$pid" 2>/dev/null || true
         done
         sleep 1
-        if lsof -i:"$PORT" &>/dev/null || ss -tln "sport = :$PORT" 2>/dev/null | grep -q "$PORT"; then
-            error "无法释放端口 $PORT，请手动处理"
+    done
+
+    # 第四步：最终使用 fuser 兜底（兼容两种语法）
+    if ! port_is_free; then
+        if command -v fuser &>/dev/null; then
+            warn "使用 fuser 强制释放端口 $PORT ..."
+            fuser -k "$PORT/tcp" 2>/dev/null || fuser -k -n tcp "$PORT" 2>/dev/null || true
+            sleep 1
         fi
+    fi
+
+    if port_is_free; then
         info "端口 $PORT 已释放"
     else
-        info "端口 $PORT 未被占用"
+        warn "端口 $PORT 仍被占用，将继续安装（新服务启动时会再次尝试）"
     fi
 }
 kill_port
