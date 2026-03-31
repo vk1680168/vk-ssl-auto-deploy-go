@@ -65,6 +65,25 @@ func (s *Server) TestNginx(c *gin.Context) {
 	}
 }
 
+// DetectNginx 自动检测Nginx路径
+func (s *Server) DetectNginx(c *gin.Context) {
+	nginxService := s.certService.GetNginxService()
+	result := nginxService.DetectNginxPath()
+
+	if result.Success {
+		c.JSON(http.StatusOK, gin.H{
+			"code":      0,
+			"msg":       result.Message,
+			"nginxPath": result.Output,
+		})
+	} else {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 500,
+			"msg":  result.Message,
+		})
+	}
+}
+
 // DownloadCert 下载证书文件（ZIP格式）
 func (s *Server) DownloadCert(c *gin.Context) {
 	fileName := c.Param("fileName")

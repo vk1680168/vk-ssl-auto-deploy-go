@@ -145,6 +145,67 @@ func (s *NginxService) testNginx(nginxDir string) *NginxResult {
 	}
 }
 
+// DetectNginxPath 自动检测Nginx可执行文件路径
+func (s *NginxService) DetectNginxPath() *NginxResult {
+	candidates := []string{}
+
+	// 优先通过系统命令查找
+	if isWindows() {
+		if out, err := exec.Command("where", "nginx").Output(); err == nil {
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				line = strings.TrimSpace(line)
+				if line != "" {
+					candidates = append(candidates, line)
+				}
+			}
+		}
+	} else {
+		if out, err := exec.Command("which", "nginx").Output(); err == nil {
+			p := strings.TrimSpace(string(out))
+			if p != "" {
+				candidates = append(candidates, p)
+			}
+		}
+	}
+
+	commonPaths := []string{
+		"/usr/sbin/nginx",
+		"/usr/local/sbin/nginx",
+		"/usr/local/nginx/sbin/nginx",
+		"/usr/local/openresty/nginx/sbin/nginx",
+		"/opt/nginx/sbin/nginx",
+		"/usr/bin/nginx",
+		"/www/server/nginx/sbin/nginx",
+	}
+	candidates = append(candidates, commonPaths...)
+
+	seen := make(map[string]bool)
+	for _, p := range candidates {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+
+		if _, err := os.Stat(p); os.IsNotExist(err) {
+			continue
+		}
+
+		result := s.testNginx(p)
+		if result.Success {
+			return &NginxResult{
+				Success: true,
+				Message: fmt.Sprintf("自动检测成功，Nginx路径: %s", p),
+				Output:  p,
+			}
+		}
+	}
+
+	return &NginxResult{
+		Success: false,
+		Message: "未能自动检测到Nginx可执行文件，请手动输入路径",
+	}
+}
+
 // ExecuteCallbackCommands 执行回调命令
 func (s *NginxService) ExecuteCallbackCommands() []NginxResult {
 	commands := s.config.GetCallbackCommand()

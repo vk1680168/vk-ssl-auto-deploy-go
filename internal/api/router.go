@@ -88,6 +88,7 @@ func (s *Server) SetupRouter() *gin.Engine {
 		adminAPI.POST("/config", s.AuthMiddleware(), s.SaveConfig)
 		adminAPI.GET("/certs/local", s.AuthMiddleware(), s.GetLocalCerts)
 		adminAPI.POST("/test-nginx", s.AuthMiddleware(), s.TestNginx)
+		adminAPI.GET("/detect-nginx", s.AuthMiddleware(), s.DetectNginx)
 		adminAPI.GET("/cert/download/:fileName", s.AuthMiddleware(), s.DownloadCert)
 	}
 
