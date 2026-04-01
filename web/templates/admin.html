@@ -1734,7 +1734,7 @@
 
             html += '<div class="deploy-footer">';
             html += '<button class="btn-secondary" onclick="closeDeployModal()">取消</button>';
-            html += '<button id="deployConfirmBtn" onclick="executeDeployToNginx()">部署</button>';
+            html += '<button id="deployConfirmBtn" onclick="executeDeployToNginx()">部署并自动续期</button>';
             html += '</div>';
 
             body.innerHTML = html;
@@ -1746,11 +1746,13 @@
             let badges = '<div class="deploy-server-badges">';
             if (srv.hasSSL) {
                 badges += '<span class="deploy-server-ssl-status has-ssl">已配置SSL</span>';
-                if (srv.autoRenew) {
-                    badges += '<span class="deploy-server-ssl-status auto-renew">自动续期</span>';
-                }
             } else {
                 badges += '<span class="deploy-server-ssl-status no-ssl">未配置SSL</span>';
+            }
+            if (srv.autoRenew) {
+                badges += '<span class="deploy-server-ssl-status auto-renew">自动续期</span>';
+            } else {
+                badges += '<span class="deploy-server-ssl-status no-ssl">未设置自动续期</span>';
             }
             badges += '</div>';
 
@@ -1850,7 +1852,7 @@
                     showAlert('部署失败', result.msg + (result.error ? '\n' + result.error : ''), 'error');
                     if (btn) {
                         btn.disabled = false;
-                        btn.textContent = '部署';
+                        btn.textContent = '部署并自动续期';
                     }
                 }
             } catch (error) {
@@ -1858,7 +1860,7 @@
                 showAlert('部署失败', error.message, 'error');
                 if (btn) {
                     btn.disabled = false;
-                    btn.textContent = '部署';
+                    btn.textContent = '部署并自动续期';
                 }
             }
         }
