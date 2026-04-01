@@ -25,8 +25,15 @@ func NewNginxService(cfg *config.Config) *NginxService {
 	}
 }
 
+const (
+	NginxCodeSuccess = 0 // 操作成功
+	NginxCodeSkipped = 1 // 跳过（未配置nginxDir）
+	NginxCodeError   = 2 // 操作失败
+)
+
 // NginxResult Nginx操作结果
 type NginxResult struct {
+	Code    int    `json:"code"`
 	Success bool   `json:"success"`
 	Message string `json:"message"`
 	Output  string `json:"output,omitempty"`
@@ -39,6 +46,7 @@ func (s *NginxService) Reload() *NginxResult {
 	if nginxDir == "" || strings.TrimSpace(nginxDir) == "" {
 		util.LogDim("[Nginx重载] 未配置nginxDir，跳过重载")
 		return &NginxResult{
+			Code:    NginxCodeSkipped,
 			Success: true,
 			Message: "未配置nginxDir",
 		}
@@ -59,6 +67,7 @@ func (s *NginxService) Reload() *NginxResult {
 	if err != nil {
 		util.LogError("[Nginx重载] 失败: %v", err)
 		return &NginxResult{
+			Code:    NginxCodeError,
 			Success: false,
 			Message: "Nginx重载失败",
 			Error:   err.Error(),
@@ -72,6 +81,7 @@ func (s *NginxService) Reload() *NginxResult {
 	}
 
 	return &NginxResult{
+		Code:    NginxCodeSuccess,
 		Success: true,
 		Message: "Nginx重载成功",
 		Output:  string(output),
@@ -83,6 +93,7 @@ func (s *NginxService) TestWithPath(nginxPath string) *NginxResult {
 	nginxDir := strings.TrimSpace(nginxPath)
 	if nginxDir == "" {
 		return &NginxResult{
+			Code:    NginxCodeError,
 			Success: false,
 			Message: "未指定Nginx路径",
 		}
@@ -96,6 +107,7 @@ func (s *NginxService) Test() *NginxResult {
 	nginxDir := s.config.GetNginxDir()
 	if nginxDir == "" || strings.TrimSpace(nginxDir) == "" {
 		return &NginxResult{
+			Code:    NginxCodeSkipped,
 			Success: false,
 			Message: "未配置nginxDir",
 		}
@@ -107,6 +119,7 @@ func (s *NginxService) Test() *NginxResult {
 func (s *NginxService) testNginx(nginxDir string) *NginxResult {
 	if _, err := os.Stat(nginxDir); os.IsNotExist(err) {
 		return &NginxResult{
+			Code:    NginxCodeError,
 			Success: false,
 			Message: fmt.Sprintf("Nginx可执行文件不存在: %s", nginxDir),
 		}
@@ -123,6 +136,7 @@ func (s *NginxService) testNginx(nginxDir string) *NginxResult {
 
 	if err != nil {
 		return &NginxResult{
+			Code:    NginxCodeError,
 			Success: false,
 			Message: "Nginx配置测试失败",
 			Error:   err.Error(),
@@ -132,6 +146,7 @@ func (s *NginxService) testNginx(nginxDir string) *NginxResult {
 
 	if strings.Contains(outputStr, "syntax is ok") && strings.Contains(outputStr, "successful") {
 		return &NginxResult{
+			Code:    NginxCodeSuccess,
 			Success: true,
 			Message: "Nginx配置测试通过",
 			Output:  outputStr,
@@ -139,6 +154,7 @@ func (s *NginxService) testNginx(nginxDir string) *NginxResult {
 	}
 
 	return &NginxResult{
+		Code:    NginxCodeSuccess,
 		Success: true,
 		Message: "Nginx配置测试完成",
 		Output:  outputStr,
@@ -201,6 +217,7 @@ func (s *NginxService) DetectNginxPath() *NginxResult {
 		// 用 -v 验证是否为有效的nginx可执行文件（不需要root权限，不依赖配置文件）
 		if s.verifyNginxBinary(p) {
 			return &NginxResult{
+				Code:    NginxCodeSuccess,
 				Success: true,
 				Message: fmt.Sprintf("自动检测成功，Nginx路径: %s", p),
 				Output:  p,
@@ -209,6 +226,7 @@ func (s *NginxService) DetectNginxPath() *NginxResult {
 	}
 
 	return &NginxResult{
+		Code:    NginxCodeError,
 		Success: false,
 		Message: "未能自动检测到Nginx可执行文件，请手动输入路径",
 	}
@@ -259,6 +277,7 @@ func (s *NginxService) ExecuteCallbackCommands() []NginxResult {
 		if err != nil {
 			util.LogError("[回调命令] 执行失败: %v", err)
 			results = append(results, NginxResult{
+				Code:    NginxCodeError,
 				Success: false,
 				Message: fmt.Sprintf("命令执行失败: %s", cmd),
 				Error:   err.Error(),
@@ -267,6 +286,7 @@ func (s *NginxService) ExecuteCallbackCommands() []NginxResult {
 		} else {
 			util.LogSuccess("[回调命令] 执行成功")
 			results = append(results, NginxResult{
+				Code:    NginxCodeSuccess,
 				Success: true,
 				Message: fmt.Sprintf("命令执行成功: %s", cmd),
 				Output:  string(output),

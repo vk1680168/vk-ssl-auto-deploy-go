@@ -518,9 +518,12 @@ func (s *CertService) ExecuteDeployTask() *DeployResult {
 		nginxResult := s.nginxService.Reload()
 		result.Nginx = nginxResult
 
-		if nginxResult.Success {
+		switch nginxResult.Code {
+		case NginxCodeSkipped:
+			util.LogDim("[步骤4] Nginx跳过重载\n")
+		case NginxCodeSuccess:
 			util.LogSuccess("[步骤4] Nginx重载成功\n")
-		} else {
+		default:
 			util.LogError("[步骤4] Nginx重载失败\n")
 		}
 
