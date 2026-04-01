@@ -9,12 +9,12 @@ SSL 证书自动部署工具 - Go 语言版本
 - 保存证书为 .crt, .key, .pem 三种格式
 - 自动重载 Nginx 配置
 - Web 管理后台
-- WebSocket 实时日志推送
+- 实时日志推送
 - 证书回调接收接口
 - IP 白名单验证
 - 每日定时任务自动执行
 
-## 快速开始
+## 快速安装
 
 ### Linux 一键安装（推荐）
 
@@ -46,14 +46,6 @@ systemctl stop vk-ssl-auto-deploy      # 停止服务
 systemctl stop vk-ssl-auto-deploy && systemctl disable vk-ssl-auto-deploy && rm /etc/systemd/system/vk-ssl-auto-deploy.service && systemctl daemon-reload
 ```
 
-### 访问管理后台
-
-打开浏览器访问：`http://服务器IP:6001/admin`
-
-首次登录口令为 `admin@123456`，登录后请尽快在配置管理中修改口令。
-
-首次访问时在管理后台中完成配置（API 密钥、证书保存目录、Nginx 路径等）。
-
 ### 手动安装
 
 如果不想使用一键脚本，也可以手动安装：
@@ -72,9 +64,11 @@ chmod +x vk-ssl-auto-deploy-linux-amd64
 
 ## 管理后台使用说明
 
-### 登录验证
+### 访问管理后台
 
-访问 `http://服务器IP:6001/admin` 后，系统会弹出身份验证窗口要求输入访问口令。
+打开浏览器访问：`http://服务器IP:6001/admin`
+
+首次访问，系统会弹出身份验证窗口要求输入访问口令。
 
 - **初始口令**：`admin@123456`
 - 必须开放服务器的 6001 端口，否则无法进入证书管理后台
