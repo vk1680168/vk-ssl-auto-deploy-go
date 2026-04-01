@@ -14,6 +14,7 @@ type Config struct {
 	Domains             []string `json:"domains"`
 	CallbackCommand     []string `json:"callbackCommand"`
 	Password            string   `json:"password"`
+	EnableAPI           bool     `json:"enableAPI"`
 	CallbackIPWhitelist []string `json:"callbackIpWhitelist"`
 
 	mu       sync.RWMutex
@@ -33,6 +34,7 @@ func Load(filePath string) (*Config, error) {
 				Domains:             []string{},
 				CallbackCommand:     []string{},
 				Password:            "admin@123456",
+				EnableAPI:           false,
 				CallbackIPWhitelist: []string{},
 				filePath:            filePath,
 			}
@@ -82,6 +84,7 @@ func (c *Config) toJSON() map[string]interface{} {
 		"domains":             c.Domains,
 		"callbackCommand":     c.CallbackCommand,
 		"password":            c.Password,
+		"enableAPI":           c.EnableAPI,
 		"callbackIpWhitelist": c.CallbackIPWhitelist,
 	}
 }
@@ -144,6 +147,13 @@ func (c *Config) GetPassword() string {
 	return c.Password
 }
 
+// GetEnableAPI 获取是否开启API
+func (c *Config) GetEnableAPI() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.EnableAPI
+}
+
 // GetCallbackIPWhitelist 获取IP白名单
 func (c *Config) GetCallbackIPWhitelist() []string {
 	c.mu.RLock()
@@ -154,12 +164,13 @@ func (c *Config) GetCallbackIPWhitelist() []string {
 }
 
 // Update 更新配置
-func (c *Config) Update(key, certSaveDir, nginxDir, password string, domains, callbackCommand, callbackIPWhitelist []string) error {
+func (c *Config) Update(key, certSaveDir, nginxDir, password string, enableAPI bool, domains, callbackCommand, callbackIPWhitelist []string) error {
 	c.mu.Lock()
 	c.Key = key
 	c.CertSaveDir = certSaveDir
 	c.NginxDir = nginxDir
 	c.Password = password
+	c.EnableAPI = enableAPI
 	c.Domains = domains
 	c.CallbackCommand = callbackCommand
 	c.CallbackIPWhitelist = callbackIPWhitelist

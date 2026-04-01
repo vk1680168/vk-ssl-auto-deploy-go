@@ -1,9 +1,10 @@
 {
-  "key": "",
-  "certSaveDir": "/vk-cert",
-  "nginxDir": "",
-  "domains": [],
   "callbackCommand": [],
-  "password": "admin@123456",
-  "callbackIpWhitelist": []
+  "callbackIpWhitelist": [],
+  "certSaveDir": "/vk-cert",
+  "domains": [],
+  "enableAPI": false,
+  "key": "",
+  "nginxDir": "",
+  "password": "admin@123456"
 }

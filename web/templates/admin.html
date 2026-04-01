@@ -764,6 +764,107 @@
             color: #888;
         }
 
+        .advanced-toggle {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 0;
+            margin-top: 10px;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+            cursor: pointer;
+            user-select: none;
+        }
+
+        .advanced-toggle:hover .advanced-toggle-label {
+            color: #00ff88;
+        }
+
+        .advanced-toggle-label {
+            color: #888;
+            font-size: 0.95em;
+            font-weight: 500;
+            transition: color 0.2s;
+        }
+
+        .advanced-toggle-icon {
+            color: #888;
+            font-size: 0.75em;
+            transition: transform 0.3s;
+        }
+
+        .advanced-toggle-icon.expanded {
+            transform: rotate(180deg);
+        }
+
+        .advanced-section {
+            overflow: hidden;
+            max-height: 0;
+            transition: max-height 0.4s ease;
+        }
+
+        .advanced-section.expanded {
+            max-height: 1500px;
+        }
+
+        .switch-group {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 8px 0;
+        }
+
+        .switch-label {
+            color: #aaa;
+            font-size: 0.95em;
+            font-weight: 500;
+        }
+
+        .switch {
+            position: relative;
+            width: 48px;
+            height: 26px;
+            flex-shrink: 0;
+        }
+
+        .switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+
+        .switch-slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: #333;
+            border-radius: 26px;
+            transition: background 0.3s;
+        }
+
+        .switch-slider::before {
+            content: '';
+            position: absolute;
+            height: 20px;
+            width: 20px;
+            left: 3px;
+            bottom: 3px;
+            background: #888;
+            border-radius: 50%;
+            transition: transform 0.3s, background 0.3s;
+        }
+
+        .switch input:checked + .switch-slider {
+            background: rgba(0, 255, 136, 0.3);
+        }
+
+        .switch input:checked + .switch-slider::before {
+            transform: translateX(22px);
+            background: #00ff88;
+        }
+
         @media (max-width: 1024px) {
             .grid {
                 grid-template-columns: 1fr;
@@ -941,20 +1042,44 @@
                     </div>
                     <div class="hint">Nginx可执行文件路径（留空则不重载）</div>
                 </div>
-                <div class="form-group">
-                    <label for="domains">域名过滤（每行一个）</label>
-                    <textarea id="domains" name="domains"></textarea>
-                    <div class="hint">只处理这些域名的证书，留空则处理所有</div>
+                <div class="advanced-toggle" onclick="toggleAdvancedConfig()">
+                    <span class="advanced-toggle-label">高级配置</span>
+                    <span class="advanced-toggle-icon" id="advancedToggleIcon">&#9660;</span>
                 </div>
-                <div class="form-group">
-                    <label for="callbackCommand">回调命令（每行一个）</label>
-                    <textarea id="callbackCommand" name="callbackCommand"></textarea>
-                    <div class="hint">证书更新后执行的命令</div>
-                </div>
-                <div class="form-group">
-                    <label for="callbackIpWhitelist">回调接口IP白名单（每行一个）</label>
-                    <textarea id="callbackIpWhitelist" name="callbackIpWhitelist"></textarea>
-                    <div class="hint">允许调用回调接口的IP地址，支持单IP或CIDR格式，留空则允许所有IP</div>
+                <div class="advanced-section" id="advancedSection">
+                    <div class="form-group" style="margin-top: 15px;">
+                        <label for="configPassword">登录口令</label>
+                        <div style="display: flex; gap: 10px; align-items: flex-start;">
+                            <input type="text" id="configPassword" name="password" placeholder="请输入登录口令" style="flex: 1;">
+                            <button type="button" onclick="generatePassword()" class="btn-secondary" style="flex: none; padding: 12px 16px; min-width: auto; font-size: 0.9em;">重置</button>
+                        </div>
+                        <div class="hint">管理后台的登录口令，点击重置可自动生成32位随机口令</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="domains">域名过滤（每行一个）</label>
+                        <textarea id="domains" name="domains"></textarea>
+                        <div class="hint">只处理这些域名的证书，留空则处理所有</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="callbackCommand">回调命令（每行一个）</label>
+                        <textarea id="callbackCommand" name="callbackCommand"></textarea>
+                        <div class="hint">证书更新后执行的命令</div>
+                    </div>
+                    <div class="form-group">
+                        <div class="switch-group">
+                            <span class="switch-label">开启证书接收API</span>
+                            <label class="switch">
+                                <input type="checkbox" id="enableAPI" onchange="toggleIpWhitelist()">
+                                <span class="switch-slider"></span>
+                            </label>
+                        </div>
+                        <div class="hint">开启后，可通过API接口接收第三方推送的SSL证书</div>
+                    </div>
+                    <div class="form-group" id="ipWhitelistGroup" style="display: none;">
+                        <label for="callbackIpWhitelist">IP白名单（每行一个）</label>
+                        <textarea id="callbackIpWhitelist" name="callbackIpWhitelist"></textarea>
+                        <div class="hint">允许调用回调接口的IP地址，支持单IP或CIDR格式，留空则允许所有IP</div>
+                    </div>
                 </div>
                 <div class="button-group">
                     <button type="button" class="btn-secondary" onclick="closeConfigModal()">取消</button>
@@ -1185,6 +1310,29 @@
             }
         }
 
+        function generatePassword() {
+            const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*';
+            const array = new Uint8Array(32);
+            crypto.getRandomValues(array);
+            let password = '';
+            for (let i = 0; i < 32; i++) {
+                password += chars[array[i] % chars.length];
+            }
+            document.getElementById('configPassword').value = password;
+        }
+
+        function toggleAdvancedConfig() {
+            const section = document.getElementById('advancedSection');
+            const icon = document.getElementById('advancedToggleIcon');
+            section.classList.toggle('expanded');
+            icon.classList.toggle('expanded');
+        }
+
+        function toggleIpWhitelist() {
+            const enabled = document.getElementById('enableAPI').checked;
+            document.getElementById('ipWhitelistGroup').style.display = enabled ? '' : 'none';
+        }
+
         async function loadConfig() {
             try {
                 const response = await authenticatedFetch('/admin/api/config');
@@ -1193,9 +1341,12 @@
                     document.getElementById('key').value = result.data.key || '';
                     document.getElementById('certSaveDir').value = result.data.certSaveDir || '';
                     document.getElementById('nginxDir').value = result.data.nginxDir || '';
+                    document.getElementById('configPassword').value = result.data.password || '';
                     document.getElementById('domains').value = (result.data.domains || []).join('\n');
                     document.getElementById('callbackCommand').value = (result.data.callbackCommand || []).join('\n');
+                    document.getElementById('enableAPI').checked = !!result.data.enableAPI;
                     document.getElementById('callbackIpWhitelist').value = (result.data.callbackIpWhitelist || []).join('\n');
+                    toggleIpWhitelist();
                 }
             } catch (error) {
                 if (error.message !== '未设置密码' && error.message !== '密码验证失败') {
@@ -1207,13 +1358,16 @@
         document.getElementById('configForm').addEventListener('submit', async function(e) {
             e.preventDefault();
 
+            const newPassword = document.getElementById('configPassword').value.trim();
             const config = {
                 key: document.getElementById('key').value.trim(),
                 certSaveDir: document.getElementById('certSaveDir').value.trim(),
                 nginxDir: document.getElementById('nginxDir').value.trim(),
                 domains: document.getElementById('domains').value.split('\n').map(s => s.trim()).filter(Boolean),
                 callbackCommand: document.getElementById('callbackCommand').value.split('\n').map(s => s.trim()).filter(Boolean),
-                callbackIpWhitelist: document.getElementById('callbackIpWhitelist').value.split('\n').map(s => s.trim()).filter(Boolean)
+                callbackIpWhitelist: document.getElementById('callbackIpWhitelist').value.split('\n').map(s => s.trim()).filter(Boolean),
+                password: newPassword,
+                enableAPI: document.getElementById('enableAPI').checked
             };
 
             try {
@@ -1225,6 +1379,10 @@
                 const result = await response.json();
 
                 if (result.code === 0) {
+                    if (newPassword && newPassword !== getStoredPassword()) {
+                        savePassword(newPassword);
+                        addLog('登录口令已更新，本地缓存已同步', 'success');
+                    }
                     addLog('配置保存成功', 'success');
                     showAlert('保存成功', '配置已成功保存！', 'success');
                     closeConfigModal();

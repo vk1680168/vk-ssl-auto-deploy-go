@@ -155,6 +155,14 @@ func (s *Server) AdminPage(c *gin.Context) {
 
 // HandleCertCallback 处理证书回调
 func (s *Server) HandleCertCallback(c *gin.Context) {
+	if !s.config.GetEnableAPI() {
+		c.JSON(http.StatusForbidden, gin.H{
+			"code": 4031,
+			"msg":  "证书接收API未开启",
+		})
+		return
+	}
+
 	// 获取客户端IP
 	clientIP := util.GetClientIP(c.Request)
 

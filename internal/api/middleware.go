@@ -80,6 +80,7 @@ func (s *Server) GetConfig(c *gin.Context) {
 			"domains":             s.config.Domains,
 			"callbackCommand":     s.config.CallbackCommand,
 			"password":            s.config.Password,
+			"enableAPI":           s.config.EnableAPI,
 			"callbackIpWhitelist": s.config.CallbackIPWhitelist,
 		},
 	})
@@ -94,6 +95,7 @@ func (s *Server) SaveConfig(c *gin.Context) {
 		Domains             []string `json:"domains"`
 		CallbackCommand     []string `json:"callbackCommand"`
 		Password            string   `json:"password"`
+		EnableAPI           bool     `json:"enableAPI"`
 		CallbackIPWhitelist []string `json:"callbackIpWhitelist"`
 	}
 
@@ -126,6 +128,7 @@ func (s *Server) SaveConfig(c *gin.Context) {
 		req.CertSaveDir,
 		req.NginxDir,
 		req.Password,
+		req.EnableAPI,
 		req.Domains,
 		req.CallbackCommand,
 		req.CallbackIPWhitelist,
