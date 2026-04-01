@@ -2,12 +2,68 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"os"
 	"runtime"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
+
+type updateState struct {
+	Phase           string `json:"phase"`
+	Percent         int    `json:"percent"`
+	BytesDownloaded int64  `json:"bytesDownloaded"`
+	TotalBytes      int64  `json:"totalBytes"`
+	Message         string `json:"message"`
+	UpdatedAt       string `json:"updatedAt"`
+}
+
+// GetSystemUpdateState 获取更新进度（由 update.sh 写入 /tmp state 文件）
+func (s *Server) GetSystemUpdateState(c *gin.Context) {
+	if runtime.GOOS == "windows" {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 4000,
+			"msg":  "Windows 环境暂不支持自动更新",
+		})
+		return
+	}
+
+	statePath := "/tmp/vk-ssl-auto-deploy-update.state.json"
+	b, err := os.ReadFile(statePath)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 0,
+			"msg":  "success",
+			"data": gin.H{
+				"hasState": false,
+			},
+		})
+		return
+	}
+
+	var st updateState
+	if err := json.Unmarshal(b, &st); err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 0,
+			"msg":  "success",
+			"data": gin.H{
+				"hasState": false,
+			},
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code": 0,
+		"msg":  "success",
+		"data": gin.H{
+			"hasState": true,
+			"state":    st,
+		},
+	})
+}
 
 // CheckSystemUpdate 检查是否有新版本可更新
 func (s *Server) CheckSystemUpdate(c *gin.Context) {
@@ -65,9 +121,8 @@ func (s *Server) ExecuteSystemUpdate(c *gin.Context) {
 		return
 	}
 
-	rctx, rcancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer rcancel()
-
+	// 注意：不要在 handler 返回前 cancel 掉 ctx，否则后台更新脚本会立刻被取消（context canceled）
+	rctx, _ := context.WithTimeout(context.Background(), 2*time.Minute)
 	if err := s.updateSvc.StartUpdate(rctx); err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"code": 4001,
@@ -80,7 +135,7 @@ func (s *Server) ExecuteSystemUpdate(c *gin.Context) {
 		"code": 0,
 		"msg":  "更新已开始执行（后台运行），服务可能会重启，请稍后刷新页面",
 		"data": gin.H{
-			"command": "curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh | bash",
+			"command": "curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/update.sh | bash",
 		},
 	})
 }

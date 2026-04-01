@@ -1196,6 +1196,7 @@
       let nextExecutionTime = null;
       let isAuthenticated = false;
       let systemUpdateInfo = null;
+      let systemUpdateDialogController = null;
 
       function getStoredPassword() {
         return localStorage.getItem(PASSWORD_KEY);
@@ -1363,7 +1364,7 @@
 
           if (result.code === 0) {
             addLog('[系统更新] ' + (result.msg || '更新已开始执行'), 'success');
-            showAlert('已开始更新', result.msg || '更新已开始执行，服务可能会重启，请稍后刷新页面', 'success');
+            showUpdateProgressDialog(result.msg || '更新已开始执行，服务可能会重启，请稍后刷新页面');
           } else {
             addLog('[系统更新] 更新失败: ' + (result.msg || 'unknown'), 'error');
             showAlert('更新失败', result.msg || '更新失败', 'error');
@@ -1384,6 +1385,182 @@
             if (dot && systemUpdateInfo?.hasUpdate) dot.style.display = '';
           }
         }
+      }
+
+      function formatBytes(bytes) {
+        bytes = Number(bytes || 0);
+        if (!isFinite(bytes) || bytes <= 0) return '0 B';
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let idx = 0;
+        let val = bytes;
+        while (val >= 1024 && idx < units.length - 1) {
+          val /= 1024;
+          idx++;
+        }
+        return `${val.toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
+      }
+
+      function showUpdateProgressDialog(message) {
+        const dialog = document.getElementById('customDialog');
+        const dialogTitle = document.getElementById('dialogTitleText');
+        const dialogMessage = document.getElementById('dialogMessage');
+        const dialogButtons = document.getElementById('dialogButtons');
+        const dialogIcon = document.getElementById('dialogIcon');
+        const targetVersionLabel = systemUpdateInfo?.latestVersion ? `版本 ${systemUpdateInfo.latestVersion}` : '新版本';
+
+        dialogIcon.textContent = '⟳';
+        dialogTitle.textContent = '系统更新中';
+
+        dialogButtons.innerHTML = '';
+
+        dialog.classList.add('show');
+
+        let countdownTimer = null;
+        let pollTimer = null;
+        let countdownRemaining = 0;
+        let lastState = null;
+        const startedAt = Date.now();
+        let consecutivePollErrors = 0;
+        let hasDisconnectedAfterUpdate = false;
+        let isUpdateSuccessful = false;
+
+        const clearTimers = () => {
+          if (countdownTimer) {
+            clearInterval(countdownTimer);
+            countdownTimer = null;
+          }
+          if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+          }
+        };
+
+        const cleanup = () => {
+          clearTimers();
+          if (systemUpdateDialogController && systemUpdateDialogController.cleanup === cleanup) {
+            systemUpdateDialogController = null;
+          }
+        };
+
+        const startSuccessCountdown = () => {
+          if (countdownTimer) return;
+          countdownTimer = setInterval(() => {
+            countdownRemaining -= 1;
+            if (countdownRemaining <= 0) {
+              cleanup();
+              window.location.reload();
+              return;
+            }
+            render(lastState);
+          }, 1000);
+        };
+
+        const markUpdateSuccess = () => {
+          if (isUpdateSuccessful) return;
+          isUpdateSuccessful = true;
+          if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+          }
+          dialogIcon.textContent = '✓';
+          countdownRemaining = 3;
+          lastState = { phase: 'success', message: '更新成功' };
+          addLog('[系统更新] 更新成功，页面即将刷新', 'success');
+          render(lastState);
+          startSuccessCountdown();
+        };
+
+        const render = (state) => {
+          const phase = state?.phase || 'starting';
+          const percent = typeof state?.percent === 'number' ? state.percent : 0;
+          const downloaded = state?.bytesDownloaded || 0;
+          const total = state?.totalBytes || 0;
+          const rawMsg = state?.message || message;
+          let title = '系统更新中';
+          let msg = rawMsg;
+
+          let extra = '';
+          if (phase === 'downloading' || phase === 'downloaded') {
+            title = `${targetVersionLabel} 下载中`;
+            extra += `\n\n下载进度：${percent}%`;
+            if (total > 0) {
+              extra += `（${formatBytes(downloaded)} / ${formatBytes(total)}）`;
+            } else if (downloaded > 0) {
+              extra += `（已下载 ${formatBytes(downloaded)}）`;
+            }
+          }
+          if (phase === 'restarting') {
+            title = '服务重启中';
+            msg = hasDisconnectedAfterUpdate ? '服务正在重启，请稍候…' : '即将重启服务，请稍候…';
+          }
+          if (phase === 'done') {
+            title = '更新处理中';
+            msg = '更新包已完成处理，正在等待服务恢复…';
+          }
+          if (phase === 'success') {
+            title = '更新成功';
+            extra += `\n\n页面将在 ${countdownRemaining} 秒后自动刷新。`;
+          }
+          if (phase === 'error') {
+            title = '更新失败';
+            extra += `\n\n更新失败，请查看更新日志：/tmp/vk-ssl-auto-deploy-update.log`;
+          }
+
+          dialogTitle.textContent = title;
+          dialogMessage.textContent = `${msg}${extra}\n\n更新期间弹窗不可关闭，请耐心等待。`;
+        };
+
+        render(null);
+        // 先给用户一个立即可见的“下载中”状态，避免空白弹窗
+        lastState = { phase: 'downloading', percent: 0, message: message || '开始下载…' };
+        render(lastState);
+
+        systemUpdateDialogController = {
+          markDisconnected() {
+            if (isUpdateSuccessful) return;
+            hasDisconnectedAfterUpdate = true;
+            if (!lastState || lastState.phase === 'starting') {
+              lastState = { phase: 'restarting', message: '服务正在重启，请稍候…' };
+            }
+            render(lastState);
+          },
+          markReconnected() {
+            if (!hasDisconnectedAfterUpdate) return;
+            markUpdateSuccess();
+          },
+          cleanup,
+        };
+
+        const poll = async () => {
+          if (isUpdateSuccessful) return;
+          try {
+            const response = await authenticatedFetch('/admin/api/system/update/state');
+            const result = await response.json();
+            const st = result?.data?.hasState ? result.data.state : null;
+            lastState = st;
+            consecutivePollErrors = 0;
+
+            render(st);
+          } catch (e) {
+            consecutivePollErrors += 1;
+            if (hasDisconnectedAfterUpdate) {
+              lastState = { phase: 'restarting', message: '服务正在重启，请稍候…' };
+              render(lastState);
+            } else {
+              const elapsed = Date.now() - startedAt;
+              if (elapsed > 5000 || consecutivePollErrors >= 3) {
+                lastState = { phase: 'restarting', message: '服务可能正在重启，请稍候…' };
+                render(lastState);
+              } else {
+                lastState = { phase: 'starting', message: '正在启动更新任务，请稍候…' };
+                render(lastState);
+              }
+            }
+          }
+        };
+
+        poll();
+        pollTimer = setInterval(poll, 1000);
       }
 
       function updateCallbackApiUrl() {
@@ -1847,7 +2024,14 @@
         ws = new WebSocket(wsUrl);
 
         ws.onopen = function () {
+          if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+          }
           updateWSStatus(true);
+          if (systemUpdateDialogController) {
+            systemUpdateDialogController.markReconnected();
+          }
           addLog('服务器 连接已建立', 'success');
         };
 
@@ -1884,6 +2068,9 @@
 
         ws.onclose = function () {
           updateWSStatus(false);
+          if (systemUpdateDialogController) {
+            systemUpdateDialogController.markDisconnected();
+          }
           addLog('服务器 连接已断开，5秒后重连...', 'warning');
           reconnectTimer = setTimeout(connectWebSocket, 5000);
         };

@@ -20,7 +20,7 @@ import (
 
 const (
 	DefaultPackageJSONURL = "https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/package.json"
-	DefaultUpdateCommand  = "curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh | bash"
+	DefaultUpdateCommand  = "curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/update.sh | bash"
 )
 
 type UpdateCheckResult struct {
@@ -109,6 +109,13 @@ func (s *UpdateService) StartUpdate(ctx context.Context) error {
 			util.LogError("[系统更新] Windows 环境暂不支持自动更新")
 			return
 		}
+
+		// 先写入一个初始 state，确保前端能立刻轮询到（即便脚本未写 state 或接口短暂不可用）
+		_ = os.WriteFile("/tmp/vk-ssl-auto-deploy-update.state.json", []byte(fmt.Sprintf(
+			`{"phase":"starting","percent":0,"bytesDownloaded":0,"totalBytes":0,"message":"%s","updatedAt":"%s"}`+"\n",
+			"更新任务已启动",
+			time.Now().Format(time.RFC3339),
+		)), 0644)
 
 		logPath := "/tmp/vk-ssl-auto-deploy-update.log"
 		cmd := exec.CommandContext(ctx, "sh", "-c",

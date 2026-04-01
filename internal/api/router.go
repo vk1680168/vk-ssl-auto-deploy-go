@@ -96,6 +96,7 @@ func (s *Server) SetupRouter() *gin.Engine {
 		adminAPI.POST("/nginx/deploy-ssl", s.AuthMiddleware(), s.DeploySSLToNginx)
 		adminAPI.GET("/system/update/check", s.AuthMiddleware(), s.CheckSystemUpdate)
 		adminAPI.POST("/system/update/execute", s.AuthMiddleware(), s.ExecuteSystemUpdate)
+		adminAPI.GET("/system/update/state", s.AuthMiddleware(), s.GetSystemUpdateState)
 	}
 
 	return r

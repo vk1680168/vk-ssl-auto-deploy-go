@@ -1,6 +1,6 @@
 {
   "name": "vk-ssl-auto-deploy-go",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "private": true,
   "description": "SSL证书自动部署工具 - Go版本",
   "scripts": {
