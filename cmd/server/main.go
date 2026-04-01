@@ -68,7 +68,7 @@ func main() {
 	scheduler.Start()
 
 	// 创建HTTP服务器
-	server := api.NewServer(cfg, certService, scheduler, web.WebFS)
+	server := api.NewServer(cfg, certService, scheduler, web.WebFS, Version)
 	router := server.SetupRouter()
 
 	// 打印启动信息

@@ -387,6 +387,17 @@
         position: relative;
       }
 
+      .update-dot {
+        position: absolute;
+        top: 10px;
+        right: 12px;
+        width: 10px;
+        height: 10px;
+        background: #f44336;
+        border-radius: 50%;
+        box-shadow: 0 0 0 3px rgba(244, 67, 54, 0.2);
+      }
+
       .modal {
         display: none;
         position: fixed;
@@ -957,6 +968,10 @@
           <div class="operation-buttons">
             <button onclick="openConfigModal()">配置管理</button>
             <button onclick="executeUpdate()">更新证书</button>
+            <button id="systemUpdateBtn" onclick="executeSystemUpdate()" disabled title="正在检查更新...">
+              更新系统
+              <span id="systemUpdateDot" class="update-dot" style="display: none"></span>
+            </button>
           </div>
 
           <div id="callbackApiSection" style="margin-top: 30px; padding-top: 30px; border-top: 1px solid rgba(255, 255, 255, 0.05); display: none">
@@ -1180,6 +1195,7 @@
       let serverTimeOffset = 0;
       let nextExecutionTime = null;
       let isAuthenticated = false;
+      let systemUpdateInfo = null;
 
       function getStoredPassword() {
         return localStorage.getItem(PASSWORD_KEY);
@@ -1274,8 +1290,100 @@
         startScheduleInfoSync();
         updateCallbackApiUrl();
         syncEnableAPIStatus();
+        checkSystemUpdate();
 
         document.getElementById('certSearch').addEventListener('input', filterCerts);
+      }
+
+      async function checkSystemUpdate() {
+        const btn = document.getElementById('systemUpdateBtn');
+        const dot = document.getElementById('systemUpdateDot');
+        if (!btn || !dot) return;
+
+        btn.disabled = true;
+        dot.style.display = 'none';
+        btn.title = '正在检查更新...';
+
+        try {
+          const response = await authenticatedFetch('/admin/api/system/update/check');
+          const result = await response.json();
+          if (result.code === 0) {
+            systemUpdateInfo = result.data;
+            const hasUpdate = !!result.data.hasUpdate;
+            if (hasUpdate) {
+              btn.disabled = false;
+              dot.style.display = '';
+              btn.title = `发现新版本 v${result.data.latestVersion}（当前 v${result.data.currentVersion}），点击更新`;
+              addLog(`[系统更新] 发现新版本 v${result.data.latestVersion}（当前 v${result.data.currentVersion}）`, 'warning');
+            } else {
+              btn.disabled = true;
+              dot.style.display = 'none';
+              btn.title = `已是最新版本 v${result.data.currentVersion}`;
+              addLog(`[系统更新] 已是最新版本 v${result.data.currentVersion}`, 'info');
+            }
+          } else {
+            btn.disabled = true;
+            dot.style.display = 'none';
+            btn.title = result.msg || '检查更新失败';
+            addLog('[系统更新] 检查失败: ' + (result.msg || 'unknown'), 'error');
+          }
+        } catch (error) {
+          if (error.message !== '未设置密码' && error.message !== '密码验证失败') {
+            btn.disabled = true;
+            dot.style.display = 'none';
+            btn.title = '检查更新失败: ' + error.message;
+            addLog('[系统更新] 检查失败: ' + error.message, 'error');
+          }
+        }
+      }
+
+      async function executeSystemUpdate() {
+        const btn = document.getElementById('systemUpdateBtn');
+        const dot = document.getElementById('systemUpdateDot');
+
+        const latest = systemUpdateInfo?.latestVersion ? `v${systemUpdateInfo.latestVersion}` : '新版本';
+        const confirmed = await showConfirm('确认更新系统？', `将执行系统更新脚本并可能自动重启服务。\n确认更新到 ${latest} 吗？`);
+        if (!confirmed) return;
+
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = '更新中...';
+        }
+        if (dot) dot.style.display = 'none';
+
+        addLog('[系统更新] 开始执行更新...', 'info');
+
+        try {
+          const response = await authenticatedFetch('/admin/api/system/update/execute', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+          });
+          const result = await response.json();
+
+          if (result.code === 0) {
+            addLog('[系统更新] ' + (result.msg || '更新已开始执行'), 'success');
+            showAlert('已开始更新', result.msg || '更新已开始执行，服务可能会重启，请稍后刷新页面', 'success');
+          } else {
+            addLog('[系统更新] 更新失败: ' + (result.msg || 'unknown'), 'error');
+            showAlert('更新失败', result.msg || '更新失败', 'error');
+            if (btn) {
+              btn.textContent = '更新系统';
+              btn.disabled = false;
+            }
+            if (dot && systemUpdateInfo?.hasUpdate) dot.style.display = '';
+          }
+        } catch (error) {
+          if (error.message !== '未设置密码' && error.message !== '密码验证失败') {
+            addLog('[系统更新] 更新异常: ' + error.message, 'error');
+            showAlert('更新失败', error.message, 'error');
+            if (btn) {
+              btn.textContent = '更新系统';
+              btn.disabled = false;
+            }
+            if (dot && systemUpdateInfo?.hasUpdate) dot.style.display = '';
+          }
+        }
       }
 
       function updateCallbackApiUrl() {

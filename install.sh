@@ -4,7 +4,12 @@ set -e
 INSTALL_DIR="/vk-ssl"
 SERVICE_NAME="vk-ssl-auto-deploy"
 BIN_NAME="vk-ssl-auto-deploy"
-VERSION="2.3"
+PACKAGE_JSON_URL="https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/package.json"
+VERSION="$(curl -fsSL "$PACKAGE_JSON_URL" 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 | tr -d '\r' | xargs || true)"
+if [ -z "$VERSION" ]; then
+    echo "[ERROR] 无法从 package.json 获取版本号，请检查网络或稍后重试: $PACKAGE_JSON_URL"
+    exit 1
+fi
 BASE_URL="https://gitee.com/vk168/vk-ssl-auto-deploy-go/releases/download/${VERSION}"
 PORT=6001
 

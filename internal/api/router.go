@@ -19,16 +19,18 @@ type Server struct {
 	scheduler   *service.Scheduler
 	wsHub       *WebSocketHub
 	webFS       embed.FS
+	updateSvc   *service.UpdateService
 }
 
 // NewServer 创建新的HTTP服务器
-func NewServer(cfg *config.Config, certSvc *service.CertService, sched *service.Scheduler, webFS embed.FS) *Server {
+func NewServer(cfg *config.Config, certSvc *service.CertService, sched *service.Scheduler, webFS embed.FS, currentVersion string) *Server {
 	return &Server{
 		config:      cfg,
 		certService: certSvc,
 		scheduler:   sched,
 		wsHub:       NewWebSocketHub(),
 		webFS:       webFS,
+		updateSvc:   service.NewUpdateService(currentVersion),
 	}
 }
 
@@ -92,6 +94,8 @@ func (s *Server) SetupRouter() *gin.Engine {
 		adminAPI.GET("/cert/download/:fileName", s.AuthMiddleware(), s.DownloadCert)
 		adminAPI.POST("/nginx/scan-servers", s.AuthMiddleware(), s.ScanNginxServers)
 		adminAPI.POST("/nginx/deploy-ssl", s.AuthMiddleware(), s.DeploySSLToNginx)
+		adminAPI.GET("/system/update/check", s.AuthMiddleware(), s.CheckSystemUpdate)
+		adminAPI.POST("/system/update/execute", s.AuthMiddleware(), s.ExecuteSystemUpdate)
 	}
 
 	return r
