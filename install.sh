@@ -4,7 +4,7 @@ set -e
 INSTALL_DIR="/vk-ssl"
 SERVICE_NAME="vk-ssl-auto-deploy"
 BIN_NAME="vk-ssl-auto-deploy"
-VERSION="2.0"
+VERSION="2.1"
 BASE_URL="https://gitee.com/vk168/vk-ssl-auto-deploy-go/releases/download/${VERSION}"
 PORT=6001
 
