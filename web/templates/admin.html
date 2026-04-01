@@ -575,6 +575,195 @@
             min-width: 100px;
         }
 
+        .deploy-server-list {
+            max-height: 400px;
+            overflow-y: auto;
+            margin-bottom: 15px;
+        }
+
+        .deploy-server-list::-webkit-scrollbar {
+            width: 8px;
+        }
+
+        .deploy-server-list::-webkit-scrollbar-track {
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 4px;
+        }
+
+        .deploy-server-list::-webkit-scrollbar-thumb {
+            background: rgba(0, 255, 136, 0.3);
+            border-radius: 4px;
+        }
+
+        .deploy-section-title {
+            font-size: 1.1em;
+            font-weight: 600;
+            margin: 15px 0 10px 0;
+            padding: 8px 12px;
+            border-radius: 6px;
+        }
+
+        .deploy-section-title.matched {
+            color: #00ff88;
+            background: rgba(0, 255, 136, 0.08);
+            border-left: 3px solid #00ff88;
+        }
+
+        .deploy-section-title.unmatched {
+            color: #888;
+            background: rgba(255, 255, 255, 0.03);
+            border-left: 3px solid #555;
+            cursor: pointer;
+            user-select: none;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .deploy-section-title.unmatched:hover {
+            background: rgba(255, 255, 255, 0.06);
+        }
+
+        .deploy-toggle-icon {
+            font-size: 0.75em;
+            transition: transform 0.2s;
+        }
+
+        .deploy-toggle-icon.collapsed {
+            transform: rotate(-90deg);
+        }
+
+        .deploy-unmatched-list {
+            overflow: hidden;
+            transition: max-height 0.3s ease;
+        }
+
+        .deploy-unmatched-list.collapsed {
+            max-height: 0 !important;
+        }
+
+        .deploy-server-item.readonly {
+            cursor: default;
+            opacity: 0.6;
+        }
+
+        .deploy-server-item.readonly:hover {
+            background: rgba(255, 255, 255, 0.03);
+            border-color: rgba(255, 255, 255, 0.06);
+        }
+
+        .deploy-server-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            padding: 12px;
+            margin: 6px 0;
+            background: rgba(255, 255, 255, 0.03);
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.06);
+            cursor: pointer;
+            transition: background 0.2s, border-color 0.2s;
+        }
+
+        .deploy-server-item:hover {
+            background: rgba(255, 255, 255, 0.06);
+            border-color: rgba(0, 255, 136, 0.2);
+        }
+
+        .deploy-server-item input[type="checkbox"] {
+            margin-top: 3px;
+            accent-color: #00ff88;
+            width: 16px;
+            height: 16px;
+            cursor: pointer;
+        }
+
+        .deploy-server-info {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .deploy-server-names {
+            color: #e0e0e0;
+            font-weight: 500;
+            word-break: break-all;
+        }
+
+        .deploy-server-file {
+            color: #666;
+            font-size: 0.85em;
+            margin-top: 4px;
+            font-family: 'Consolas', 'Monaco', monospace;
+            word-break: break-all;
+        }
+
+        .deploy-server-ssl-status {
+            font-size: 0.8em;
+            padding: 2px 8px;
+            border-radius: 4px;
+            white-space: nowrap;
+            margin-top: 2px;
+        }
+
+        .deploy-server-ssl-status.has-ssl {
+            background: rgba(255, 193, 7, 0.15);
+            color: #ffc107;
+        }
+
+        .deploy-server-ssl-status.no-ssl {
+            background: rgba(255, 255, 255, 0.05);
+            color: #888;
+        }
+
+        .deploy-server-ssl-status.auto-renew {
+            background: rgba(0, 255, 136, 0.12);
+            color: #00ff88;
+        }
+
+        .deploy-server-badges {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            align-items: flex-end;
+            flex-shrink: 0;
+        }
+
+        .deploy-cert-domains {
+            color: #888;
+            font-size: 0.9em;
+            margin-bottom: 15px;
+            padding: 10px 12px;
+            background: rgba(0, 255, 136, 0.05);
+            border-radius: 6px;
+            border: 1px solid rgba(0, 255, 136, 0.1);
+        }
+
+        .deploy-cert-domains strong {
+            color: #00ff88;
+        }
+
+        .deploy-footer {
+            display: flex;
+            gap: 10px;
+            margin-top: 20px;
+        }
+
+        .deploy-footer button {
+            padding: 12px 24px;
+        }
+
+        .deploy-loading {
+            text-align: center;
+            padding: 40px 20px;
+            color: #888;
+        }
+
+        .deploy-empty {
+            text-align: center;
+            padding: 30px 20px;
+            color: #888;
+        }
+
         @media (max-width: 1024px) {
             .grid {
                 grid-template-columns: 1fr;
@@ -680,6 +869,23 @@
             </div>
             <div class="dialog-message" id="dialogMessage">消息内容</div>
             <div class="dialog-buttons" id="dialogButtons"></div>
+        </div>
+    </div>
+
+    <!-- SSL部署弹窗 -->
+    <div id="deployModal" class="modal">
+        <div class="modal-content" style="max-width: 700px;">
+            <div class="modal-header">
+                <div>
+                    <h2 class="modal-title">部署SSL证书到Nginx</h2>
+                </div>
+                <div>
+                    <button class="close-btn" onclick="closeDeployModal()">&times;</button>
+                </div>
+            </div>
+            <div id="deployModalBody">
+                <div class="deploy-loading">扫描Nginx配置中...</div>
+            </div>
         </div>
     </div>
 
@@ -1074,7 +1280,7 @@
             html += '<th>过期时间</th>';
             html += '<th>剩余天数</th>';
             html += '<th>状态</th>';
-            html += '<th style="width: 100px;">操作</th>';
+            html += '<th style="width: 160px;">操作</th>';
             html += '</tr></thead><tbody>';
 
             sortedCerts.forEach(cert => {
@@ -1090,7 +1296,10 @@
                 html += '<td>' + formatDate(cert.notAfter) + '</td>';
                 html += '<td>' + cert.remainingDays + ' 天</td>';
                 html += '<td><span class="status-badge ' + statusClass + '">' + statusText + '</span></td>';
-                html += '<td><button onclick="downloadCert(\'' + escapeHtml(cert.fileName) + '\')" style="padding: 6px 12px; font-size: 0.85em;">下载</button></td>';
+                html += '<td>';
+                html += '<button onclick="openDeployModal(\'' + escapeHtml(cert.fileName) + '\')" style="padding: 6px 12px; font-size: 0.85em; margin-right: 4px;">部署</button>';
+                html += '<button onclick="downloadCert(\'' + escapeHtml(cert.fileName) + '\')" style="padding: 6px 12px; font-size: 0.85em;">下载</button>';
+                html += '</td>';
                 html += '</tr>';
             });
 
@@ -1440,6 +1649,218 @@
 
                 dialog.classList.add('show');
             });
+        }
+
+        // ==================== SSL部署功能 ====================
+        let currentDeployFileName = '';
+        let currentScanResult = null;
+
+        async function openDeployModal(fileName) {
+            currentDeployFileName = fileName;
+            currentScanResult = null;
+
+            const modal = document.getElementById('deployModal');
+            const body = document.getElementById('deployModalBody');
+            body.innerHTML = '<div class="deploy-loading">扫描Nginx配置中...</div>';
+            modal.classList.add('show');
+
+            try {
+                const response = await authenticatedFetch('/admin/api/nginx/scan-servers', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ fileName: fileName })
+                });
+
+                const result = await response.json();
+
+                if (result.code !== 0) {
+                    body.innerHTML = '<div class="deploy-empty">' + escapeHtml(result.msg) + '</div>' +
+                        '<div class="deploy-footer"><button class="btn-secondary" onclick="closeDeployModal()">关闭</button></div>';
+                    return;
+                }
+
+                currentScanResult = result.data;
+                renderDeployServers(result.data);
+            } catch (error) {
+                body.innerHTML = '<div class="deploy-empty">扫描失败: ' + escapeHtml(error.message) + '</div>' +
+                    '<div class="deploy-footer"><button class="btn-secondary" onclick="closeDeployModal()">关闭</button></div>';
+            }
+        }
+
+        function closeDeployModal() {
+            document.getElementById('deployModal').classList.remove('show');
+            currentDeployFileName = '';
+            currentScanResult = null;
+        }
+
+        function renderDeployServers(data) {
+            const body = document.getElementById('deployModalBody');
+            const matched = data.matched || [];
+            const unmatched = data.unmatched || [];
+            const certDomains = data.certDomains || [];
+
+            if (matched.length === 0 && unmatched.length === 0) {
+                body.innerHTML = '<div class="deploy-empty">未扫描到任何Nginx站点配置</div>' +
+                    '<div class="deploy-footer"><button class="btn-secondary" onclick="closeDeployModal()">关闭</button></div>';
+                return;
+            }
+
+            let html = '';
+
+            html += '<div class="deploy-cert-domains"><strong>证书域名：</strong>' + certDomains.map(d => escapeHtml(d)).join(', ') + '</div>';
+
+            html += '<div class="deploy-server-list">';
+
+            if (matched.length > 0) {
+                html += '<div class="deploy-section-title matched">匹配的站点 (' + matched.length + ')</div>';
+                matched.forEach(function(srv, idx) {
+                    html += renderServerItem(srv, 'matched-' + idx, true);
+                });
+            }
+
+            if (unmatched.length > 0) {
+                html += '<div class="deploy-section-title unmatched" onclick="toggleUnmatchedList()">';
+                html += '<span>其他站点 (' + unmatched.length + ')</span>';
+                html += '<span class="deploy-toggle-icon collapsed" id="unmatchedToggleIcon">&#9660;</span>';
+                html += '</div>';
+                html += '<div class="deploy-unmatched-list collapsed" id="unmatchedList">';
+                unmatched.forEach(function(srv, idx) {
+                    html += renderServerItem(srv, 'unmatched-' + idx, false, true);
+                });
+                html += '</div>';
+            }
+
+            html += '</div>';
+
+            html += '<div class="deploy-footer">';
+            html += '<button class="btn-secondary" onclick="closeDeployModal()">取消</button>';
+            html += '<button id="deployConfirmBtn" onclick="executeDeployToNginx()">部署</button>';
+            html += '</div>';
+
+            body.innerHTML = html;
+        }
+
+        function renderServerItem(srv, id, checked, readonly) {
+            const names = (srv.serverNames || []).join(', ');
+
+            let badges = '<div class="deploy-server-badges">';
+            if (srv.hasSSL) {
+                badges += '<span class="deploy-server-ssl-status has-ssl">已配置SSL</span>';
+                if (srv.autoRenew) {
+                    badges += '<span class="deploy-server-ssl-status auto-renew">自动续期</span>';
+                }
+            } else {
+                badges += '<span class="deploy-server-ssl-status no-ssl">未配置SSL</span>';
+            }
+            badges += '</div>';
+
+            if (readonly) {
+                let html = '<div class="deploy-server-item readonly">';
+                html += '<div class="deploy-server-info">';
+                html += '<div class="deploy-server-names">' + escapeHtml(names) + '</div>';
+                html += '<div class="deploy-server-file">' + escapeHtml(srv.configFile || '') + '</div>';
+                html += '</div>';
+                html += badges;
+                html += '</div>';
+                return html;
+            }
+
+            let html = '<label class="deploy-server-item" for="deploy-cb-' + id + '">';
+            html += '<input type="checkbox" id="deploy-cb-' + id + '" data-server=\'' + escapeAttr(JSON.stringify(srv)) + '\' ' + (checked ? 'checked' : '') + '>';
+            html += '<div class="deploy-server-info">';
+            html += '<div class="deploy-server-names">' + escapeHtml(names) + '</div>';
+            html += '<div class="deploy-server-file">' + escapeHtml(srv.configFile || '') + '</div>';
+            html += '</div>';
+            html += badges;
+            html += '</label>';
+            return html;
+        }
+
+        function toggleUnmatchedList() {
+            const list = document.getElementById('unmatchedList');
+            const icon = document.getElementById('unmatchedToggleIcon');
+            if (!list || !icon) return;
+
+            if (list.classList.contains('collapsed')) {
+                list.classList.remove('collapsed');
+                list.style.maxHeight = list.scrollHeight + 'px';
+                icon.classList.remove('collapsed');
+            } else {
+                list.classList.add('collapsed');
+                list.style.maxHeight = '0';
+                icon.classList.add('collapsed');
+            }
+        }
+
+        function escapeAttr(str) {
+            return str.replace(/&/g, '&amp;').replace(/'/g, '&#39;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        async function executeDeployToNginx() {
+            const checkboxes = document.querySelectorAll('#deployModalBody input[type="checkbox"]:checked');
+            if (checkboxes.length === 0) {
+                showAlert('提示', '请至少选择一个站点', 'warning');
+                return;
+            }
+
+            const servers = [];
+            checkboxes.forEach(function(cb) {
+                try {
+                    servers.push(JSON.parse(cb.dataset.server));
+                } catch (e) {}
+            });
+
+            if (servers.length === 0) {
+                showAlert('提示', '解析站点数据失败', 'error');
+                return;
+            }
+
+            const confirmed = await showConfirm(
+                '确认部署',
+                '即将把SSL证书部署到 ' + servers.length + ' 个站点，原配置文件将自动备份。确定继续吗？'
+            );
+            if (!confirmed) return;
+
+            const btn = document.getElementById('deployConfirmBtn');
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '部署中...';
+            }
+
+            try {
+                addLog('[SSL部署] 开始部署证书 ' + currentDeployFileName + ' 到 ' + servers.length + ' 个站点...', 'info');
+
+                const response = await authenticatedFetch('/admin/api/nginx/deploy-ssl', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        fileName: currentDeployFileName,
+                        servers: servers
+                    })
+                });
+
+                const result = await response.json();
+
+                if (result.code === 0) {
+                    addLog('[SSL部署] ' + result.msg, 'success');
+                    showAlert('部署成功', result.msg, 'success');
+                    closeDeployModal();
+                } else {
+                    addLog('[SSL部署] 部署失败: ' + result.msg, 'error');
+                    showAlert('部署失败', result.msg + (result.error ? '\n' + result.error : ''), 'error');
+                    if (btn) {
+                        btn.disabled = false;
+                        btn.textContent = '部署';
+                    }
+                }
+            } catch (error) {
+                addLog('[SSL部署] 部署异常: ' + error.message, 'error');
+                showAlert('部署失败', error.message, 'error');
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = '部署';
+                }
+            }
         }
 
         window.addEventListener('beforeunload', function() {

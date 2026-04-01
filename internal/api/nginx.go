@@ -1,0 +1,153 @@
+package api
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"vk-ssl-auto-deploy-go/internal/service"
+	"vk-ssl-auto-deploy-go/internal/util"
+)
+
+// ScanNginxServers 扫描nginx配置中的server块并与证书域名匹配
+func (s *Server) ScanNginxServers(c *gin.Context) {
+	var req struct {
+		FileName string `json:"fileName"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.FileName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code": 400,
+			"msg":  "缺少fileName参数",
+		})
+		return
+	}
+
+	if strings.Contains(req.FileName, "..") || strings.Contains(req.FileName, "/") || strings.Contains(req.FileName, "\\") {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code": 400,
+			"msg":  "非法文件名",
+		})
+		return
+	}
+
+	certDir := s.certService.GetCertDir()
+	certPath := filepath.Join(certDir, req.FileName+".crt")
+
+	data, err := os.ReadFile(certPath)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 500,
+			"msg":  "读取证书文件失败: " + err.Error(),
+		})
+		return
+	}
+
+	certInfo, err := util.ParseCertificateInfo(string(data), req.FileName)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 500,
+			"msg":  "解析证书失败: " + err.Error(),
+		})
+		return
+	}
+
+	nginxService := s.certService.GetNginxService()
+
+	nginxOutput, err := nginxService.DumpConfig()
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 500,
+			"msg":  "扫描Nginx配置失败: " + err.Error(),
+		})
+		return
+	}
+
+	blocks := nginxService.ParseServerBlocks(nginxOutput)
+	service.MarkAutoRenew(blocks, certDir)
+
+	scanResult := nginxService.MatchCertDomains(blocks, certInfo.Domains)
+
+	c.JSON(http.StatusOK, gin.H{
+		"code": 0,
+		"msg":  "success",
+		"data": gin.H{
+			"certDomains": certInfo.Domains,
+			"matched":     scanResult.Matched,
+			"unmatched":   scanResult.Unmatched,
+		},
+	})
+}
+
+// DeploySSLToNginx 将SSL证书部署到选定的nginx server块
+func (s *Server) DeploySSLToNginx(c *gin.Context) {
+	var req struct {
+		FileName string                     `json:"fileName"`
+		Servers  []service.NginxServerBlock `json:"servers"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code": 400,
+			"msg":  "请求参数错误: " + err.Error(),
+		})
+		return
+	}
+
+	if req.FileName == "" || len(req.Servers) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code": 400,
+			"msg":  "缺少fileName或servers参数",
+		})
+		return
+	}
+
+	if strings.Contains(req.FileName, "..") || strings.Contains(req.FileName, "/") || strings.Contains(req.FileName, "\\") {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code": 400,
+			"msg":  "非法文件名",
+		})
+		return
+	}
+
+	certDir := s.certService.GetCertDir()
+	certFilePath := filepath.Join(certDir, req.FileName+".pem")
+	keyFilePath := filepath.Join(certDir, req.FileName+".key")
+
+	if _, err := os.Stat(certFilePath); os.IsNotExist(err) {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 500,
+			"msg":  "证书文件不存在: " + certFilePath,
+		})
+		return
+	}
+	if _, err := os.Stat(keyFilePath); os.IsNotExist(err) {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 500,
+			"msg":  "密钥文件不存在: " + keyFilePath,
+		})
+		return
+	}
+
+	util.LogInfo("[SSL部署] 开始部署证书 %s 到 %d 个站点", req.FileName, len(req.Servers))
+
+	nginxService := s.certService.GetNginxService()
+	result := nginxService.DeploySSLToServers(certFilePath, keyFilePath, req.Servers, certDir)
+
+	if result.Success {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 0,
+			"msg":  result.Message,
+			"data": gin.H{
+				"modifiedFiles": strings.Split(result.Output, "\n"),
+			},
+		})
+	} else {
+		c.JSON(http.StatusOK, gin.H{
+			"code":   500,
+			"msg":    result.Message,
+			"error":  result.Error,
+			"output": result.Output,
+		})
+	}
+}
