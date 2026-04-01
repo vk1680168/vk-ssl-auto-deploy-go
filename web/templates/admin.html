@@ -45,6 +45,79 @@
         font-size: 1.1em;
       }
 
+      .version-panel {
+        margin-top: 12px;
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+      }
+
+      .version-text {
+        font-size: 0.95em;
+        color: rgba(255, 255, 255, 0.82);
+      }
+
+      .version-actions {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .version-update-btn {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 5px 14px 5px 22px;
+        font-size: 0.85em;
+        line-height: normal;
+        border-radius: 20px;
+        position: relative;
+        background: rgba(0, 255, 136, 0.1);
+        color: #00ff88;
+        border: 1px solid rgba(0, 255, 136, 0.3);
+        box-shadow: none;
+        font-weight: 500;
+        transition: all 0.3s ease;
+      }
+
+      .version-update-btn:hover {
+        background: rgba(0, 255, 136, 0.2);
+        border-color: #00ff88;
+        transform: translateY(-1px);
+        box-shadow: 0 4px 12px rgba(0, 255, 136, 0.2);
+      }
+
+      .version-update-btn:disabled {
+        background: rgba(255, 255, 255, 0.05);
+        color: rgba(255, 255, 255, 0.3);
+        border-color: transparent;
+        cursor: not-allowed;
+        box-shadow: none;
+        transform: none;
+        padding: 5px 14px; /* remove extra padding when dot is hidden */
+      }
+
+      .version-update-btn .update-dot {
+        top: 50%;
+        left: 8px;
+        right: auto;
+        transform: translateY(-50%);
+        width: 6px;
+        height: 6px;
+        box-shadow: 0 0 0 2px rgba(244, 67, 54, 0.3);
+      }
+
+      @keyframes pulse-glow {
+        0%, 100% { box-shadow: 0 0 4px rgba(0, 255, 136, 0.2); }
+        50% { box-shadow: 0 0 12px rgba(0, 255, 136, 0.5); }
+      }
+      .version-update-btn:not(:disabled) {
+        animation: pulse-glow 2s infinite;
+      }
+
       .grid {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -958,7 +1031,15 @@
       <header>
         <h1>{{.title}}</h1>
         <p class="subtitle">SSL证书自动部署管理系统 (Go版本)</p>
-        <p class="subtitle" style="font-size: 12px; margin-top: 6px">如有问题，请联系QQ：370725567</p>
+        <div class="version-panel">
+          <div class="version-text" id="currentVersionText">当前版本：检查中...</div>
+          <div class="version-actions">
+            <button id="systemUpdateBtn" class="version-update-btn" onclick="executeSystemUpdate()" disabled title="正在检查更新...">
+              <span id="systemUpdateBtnLabel">检查更新中...</span>
+              <span id="systemUpdateDot" class="update-dot" style="display: none"></span>
+            </button>
+          </div>
+        </div>
       </header>
 
       <div class="grid">
@@ -968,10 +1049,6 @@
           <div class="operation-buttons">
             <button onclick="openConfigModal()">配置管理</button>
             <button onclick="executeUpdate()">更新证书</button>
-            <button id="systemUpdateBtn" onclick="executeSystemUpdate()" disabled title="正在检查更新...">
-              更新系统
-              <span id="systemUpdateDot" class="update-dot" style="display: none"></span>
-            </button>
           </div>
 
           <div id="callbackApiSection" style="margin-top: 30px; padding-top: 30px; border-top: 1px solid rgba(255, 255, 255, 0.05); display: none">
@@ -1053,6 +1130,11 @@
         </div>
       </div>
     </div>
+
+      <footer style="text-align: center; padding: 20px 0 40px; color: rgba(255, 255, 255, 0.4); font-size: 12px; line-height: 1.8;">
+        <p>如有问题，请联系QQ：370725567</p>
+        <p>Copyright &copy; VK. All Rights Reserved.</p>
+      </footer>
 
     <!-- 自定义确认对话框 -->
     <div id="customDialog" class="custom-dialog">
@@ -1298,12 +1380,17 @@
 
       async function checkSystemUpdate() {
         const btn = document.getElementById('systemUpdateBtn');
+        const btnLabel = document.getElementById('systemUpdateBtnLabel');
         const dot = document.getElementById('systemUpdateDot');
-        if (!btn || !dot) return;
+        const versionText = document.getElementById('currentVersionText');
+        if (!btn || !btnLabel || !dot || !versionText) return;
 
         btn.disabled = true;
+        btn.style.display = 'inline-flex';
+        btnLabel.textContent = '检查更新中...';
         dot.style.display = 'none';
         btn.title = '正在检查更新...';
+        versionText.textContent = '当前版本：检查中...';
 
         try {
           const response = await authenticatedFetch('/admin/api/system/update/check');
@@ -1311,28 +1398,44 @@
           if (result.code === 0) {
             systemUpdateInfo = result.data;
             const hasUpdate = !!result.data.hasUpdate;
+            const currentVersion = result.data.currentVersion || '未知';
+            versionText.textContent = `当前版本：v${currentVersion}`;
             if (hasUpdate) {
+              btn.style.display = 'inline-flex';
               btn.disabled = false;
+              btnLabel.textContent = '更新系统';
               dot.style.display = '';
               btn.title = `发现新版本 v${result.data.latestVersion}（当前 v${result.data.currentVersion}），点击更新`;
               addLog(`[系统更新] 发现新版本 v${result.data.latestVersion}（当前 v${result.data.currentVersion}）`, 'warning');
             } else {
               btn.disabled = true;
+              btn.style.display = 'inline-flex';
               dot.style.display = 'none';
+              btnLabel.textContent = '已是最新版';
               btn.title = `已是最新版本 v${result.data.currentVersion}`;
               addLog(`[系统更新] 已是最新版本 v${result.data.currentVersion}`, 'info');
             }
           } else {
             btn.disabled = true;
+            btn.style.display = 'inline-flex';
             dot.style.display = 'none';
+            btnLabel.textContent = '检查更新失败';
             btn.title = result.msg || '检查更新失败';
+            if (result.data?.currentVersion) {
+              versionText.textContent = `当前版本：v${result.data.currentVersion}`;
+            } else {
+              versionText.textContent = '当前版本：检查失败';
+            }
             addLog('[系统更新] 检查失败: ' + (result.msg || 'unknown'), 'error');
           }
         } catch (error) {
           if (error.message !== '未设置密码' && error.message !== '密码验证失败') {
             btn.disabled = true;
+            btn.style.display = 'inline-flex';
             dot.style.display = 'none';
+            btnLabel.textContent = '检查更新失败';
             btn.title = '检查更新失败: ' + error.message;
+            versionText.textContent = '当前版本：检查失败';
             addLog('[系统更新] 检查失败: ' + error.message, 'error');
           }
         }
@@ -1340,15 +1443,16 @@
 
       async function executeSystemUpdate() {
         const btn = document.getElementById('systemUpdateBtn');
+        const btnLabel = document.getElementById('systemUpdateBtnLabel');
         const dot = document.getElementById('systemUpdateDot');
 
         const latest = systemUpdateInfo?.latestVersion ? `v${systemUpdateInfo.latestVersion}` : '新版本';
         const confirmed = await showConfirm('确认更新系统？', `将执行系统更新脚本并可能自动重启服务。\n确认更新到 ${latest} 吗？`);
         if (!confirmed) return;
 
-        if (btn) {
+        if (btn && btnLabel) {
           btn.disabled = true;
-          btn.textContent = '更新中...';
+          btnLabel.textContent = '更新中...';
         }
         if (dot) dot.style.display = 'none';
 
@@ -1368,8 +1472,8 @@
           } else {
             addLog('[系统更新] 更新失败: ' + (result.msg || 'unknown'), 'error');
             showAlert('更新失败', result.msg || '更新失败', 'error');
-            if (btn) {
-              btn.textContent = '更新系统';
+            if (btn && btnLabel) {
+              btnLabel.textContent = '更新系统';
               btn.disabled = false;
             }
             if (dot && systemUpdateInfo?.hasUpdate) dot.style.display = '';
@@ -1378,8 +1482,8 @@
           if (error.message !== '未设置密码' && error.message !== '密码验证失败') {
             addLog('[系统更新] 更新异常: ' + error.message, 'error');
             showAlert('更新失败', error.message, 'error');
-            if (btn) {
-              btn.textContent = '更新系统';
+            if (btn && btnLabel) {
+              btnLabel.textContent = '更新系统';
               btn.disabled = false;
             }
             if (dot && systemUpdateInfo?.hasUpdate) dot.style.display = '';
