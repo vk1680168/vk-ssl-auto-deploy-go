@@ -69,6 +69,15 @@ func (s *Server) ScanNginxServers(c *gin.Context) {
 
 	scanResult := nginxService.MatchCertDomains(blocks, certInfo.Domains)
 
+	// 检查是否所有匹配的站点配置文件都可写
+	allWritable := true
+	for _, m := range scanResult.Matched {
+		if !m.Writable {
+			allWritable = false
+			break
+		}
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"code": 0,
 		"msg":  "success",
@@ -76,6 +85,7 @@ func (s *Server) ScanNginxServers(c *gin.Context) {
 			"certDomains": certInfo.Domains,
 			"matched":     scanResult.Matched,
 			"unmatched":   scanResult.Unmatched,
+			"allWritable": allWritable,
 		},
 	})
 }

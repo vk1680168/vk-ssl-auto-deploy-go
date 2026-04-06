@@ -312,9 +312,10 @@ type NginxServerBlock struct {
 	SSLCertPath string   `json:"sslCertPath,omitempty"`
 	SSLKeyPath  string   `json:"sslKeyPath,omitempty"`
 	AutoRenew   bool     `json:"autoRenew"`
+	Writable    bool     `json:"writable"`
 }
 
-// MarkAutoRenew 标记使用了指定证书目录下证书的server块
+// MarkAutoRenew 标记使用了指定证书目录下证书的server块，同时检测配置文件可写性
 func MarkAutoRenew(blocks []NginxServerBlock, certDir string) {
 	if certDir == "" {
 		return
@@ -323,7 +324,14 @@ func MarkAutoRenew(blocks []NginxServerBlock, certDir string) {
 	if !strings.HasSuffix(certDir, string(filepath.Separator)) {
 		certDir += string(filepath.Separator)
 	}
+	checkedFiles := make(map[string]bool)
 	for i := range blocks {
+		// 检查配置文件可写性（缓存结果避免重复检查）
+		if _, ok := checkedFiles[blocks[i].ConfigFile]; !ok {
+			checkedFiles[blocks[i].ConfigFile] = CheckFileWritable(blocks[i].ConfigFile)
+		}
+		blocks[i].Writable = checkedFiles[blocks[i].ConfigFile]
+
 		if blocks[i].SSLCertPath != "" {
 			cleanPath := filepath.Clean(blocks[i].SSLCertPath)
 			if strings.HasPrefix(cleanPath, certDir) {
@@ -581,6 +589,45 @@ func domainMatches(certDomain, serverName string) bool {
 	return false
 }
 
+// CheckFileWritable 检查文件是否可写
+func CheckFileWritable(filePath string) bool {
+	f, err := os.OpenFile(filePath, os.O_WRONLY, 0)
+	if err != nil {
+		return false
+	}
+	f.Close()
+	return true
+}
+
+// CheckDeployPermissions 预检查部署所需的文件权限
+func (s *NginxService) CheckDeployPermissions(servers []NginxServerBlock) (notReadable []string, notWritable []string) {
+	seen := make(map[string]bool)
+	for _, srv := range servers {
+		if seen[srv.ConfigFile] {
+			continue
+		}
+		seen[srv.ConfigFile] = true
+
+		if _, err := os.ReadFile(srv.ConfigFile); err != nil {
+			notReadable = append(notReadable, srv.ConfigFile)
+			continue
+		}
+
+		if !CheckFileWritable(srv.ConfigFile) {
+			notWritable = append(notWritable, srv.ConfigFile)
+		}
+	}
+	return
+}
+
+// formatPermissionError 格式化权限错误信息，提供用户可操作的指引
+func formatPermissionError(err error, filePath string) string {
+	if os.IsPermission(err) {
+		return fmt.Sprintf("权限不足，无法操作文件: %s。请确保程序以 root/管理员权限运行（如使用 sudo 启动服务）", filePath)
+	}
+	return err.Error()
+}
+
 // DeploySSLToServers 将SSL证书部署到指定的nginx server块
 func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, servers []NginxServerBlock, certDir string) *NginxResult {
 	nginxDir := s.config.GetNginxDir()
@@ -592,6 +639,27 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 		}
 	}
 
+	// 预检查文件权限
+	notReadable, notWritable := s.CheckDeployPermissions(servers)
+	if len(notReadable) > 0 {
+		util.LogError("[SSL部署] 以下配置文件无法读取: %s", strings.Join(notReadable, ", "))
+		return &NginxResult{
+			Code:    NginxCodeError,
+			Success: false,
+			Message: fmt.Sprintf("配置文件无法读取（权限不足），请确保程序以 root/管理员权限运行"),
+			Error:   "不可读文件: " + strings.Join(notReadable, ", "),
+		}
+	}
+	if len(notWritable) > 0 {
+		util.LogError("[SSL部署] 以下配置文件无写入权限: %s", strings.Join(notWritable, ", "))
+		return &NginxResult{
+			Code:    NginxCodeError,
+			Success: false,
+			Message: fmt.Sprintf("配置文件无写入权限，请确保程序以 root/管理员权限运行（如使用 sudo 启动服务）"),
+			Error:   "不可写文件: " + strings.Join(notWritable, ", "),
+		}
+	}
+
 	// 按配置文件分组，避免同一文件多次读写
 	fileGroups := make(map[string][]NginxServerBlock)
 	for _, srv := range servers {
@@ -600,30 +668,45 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 
 	modifiedFiles := []string{}
 	backups := make(map[string]string) // original path -> backup path
+	origPerms := make(map[string]os.FileMode) // 保存原始文件权限
 
 	for configFile, srvBlocks := range fileGroups {
 		util.LogInfo("[SSL部署] 处理配置文件: %s", configFile)
 
+		// 获取原始文件信息以保留权限
+		fileInfo, err := os.Stat(configFile)
+		if err != nil {
+			s.restoreBackups(backups, origPerms)
+			return &NginxResult{
+				Code:    NginxCodeError,
+				Success: false,
+				Message: fmt.Sprintf("获取文件信息失败: %s", configFile),
+				Error:   formatPermissionError(err, configFile),
+			}
+		}
+		origPerm := fileInfo.Mode().Perm()
+		origPerms[configFile] = origPerm
+
 		content, err := os.ReadFile(configFile)
 		if err != nil {
-			s.restoreBackups(backups)
+			s.restoreBackups(backups, origPerms)
 			return &NginxResult{
 				Code:    NginxCodeError,
 				Success: false,
 				Message: fmt.Sprintf("读取配置文件失败: %s", configFile),
-				Error:   err.Error(),
+				Error:   formatPermissionError(err, configFile),
 			}
 		}
 
-		// 创建备份
+		// 创建备份，保留原始文件权限
 		backupPath := configFile + ".bak"
-		if err := os.WriteFile(backupPath, content, 0644); err != nil {
-			s.restoreBackups(backups)
+		if err := os.WriteFile(backupPath, content, origPerm); err != nil {
+			s.restoreBackups(backups, origPerms)
 			return &NginxResult{
 				Code:    NginxCodeError,
 				Success: false,
 				Message: fmt.Sprintf("创建备份失败: %s", backupPath),
-				Error:   err.Error(),
+				Error:   formatPermissionError(err, backupPath),
 			}
 		}
 		backups[configFile] = backupPath
@@ -634,13 +717,14 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 			newContent = updateServerBlockSSL(newContent, srv.ServerNames, certFilePath, keyFilePath, certDir)
 		}
 
-		if err := os.WriteFile(configFile, []byte(newContent), 0644); err != nil {
-			s.restoreBackups(backups)
+		// 写入修改后的配置，保留原始文件权限
+		if err := os.WriteFile(configFile, []byte(newContent), origPerm); err != nil {
+			s.restoreBackups(backups, origPerms)
 			return &NginxResult{
 				Code:    NginxCodeError,
 				Success: false,
 				Message: fmt.Sprintf("写入配置文件失败: %s", configFile),
-				Error:   err.Error(),
+				Error:   formatPermissionError(err, configFile),
 			}
 		}
 
@@ -652,7 +736,7 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 	testResult := s.testNginx(nginxDir)
 	if !testResult.Success {
 		util.LogError("[SSL部署] 配置测试失败，正在恢复备份...")
-		s.restoreBackups(backups)
+		s.restoreBackups(backups, origPerms)
 		return &NginxResult{
 			Code:    NginxCodeError,
 			Success: false,
@@ -667,13 +751,18 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 	reloadResult := s.Reload()
 	if !reloadResult.Success {
 		util.LogError("[SSL部署] Nginx重载失败，正在恢复备份...")
-		s.restoreBackups(backups)
+		s.restoreBackups(backups, origPerms)
 		// 恢复后重载一次
 		s.Reload()
+
+		errMsg := "Nginx重载失败，已恢复原配置"
+		if reloadResult.Error != "" && (strings.Contains(reloadResult.Error, "permission") || strings.Contains(reloadResult.Error, "Operation not permitted")) {
+			errMsg = "Nginx重载失败（权限不足），请确保程序以 root/管理员权限运行"
+		}
 		return &NginxResult{
 			Code:    NginxCodeError,
 			Success: false,
-			Message: "Nginx重载失败，已恢复原配置",
+			Message: errMsg,
 			Error:   reloadResult.Error,
 			Output:  reloadResult.Output,
 		}
@@ -688,14 +777,18 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 	}
 }
 
-func (s *NginxService) restoreBackups(backups map[string]string) {
+func (s *NginxService) restoreBackups(backups map[string]string, origPerms map[string]os.FileMode) {
 	for original, backup := range backups {
 		data, err := os.ReadFile(backup)
 		if err != nil {
 			util.LogError("[SSL部署] 恢复备份失败: %s -> %s: %v", backup, original, err)
 			continue
 		}
-		if err := os.WriteFile(original, data, 0644); err != nil {
+		perm := os.FileMode(0644)
+		if p, ok := origPerms[original]; ok {
+			perm = p
+		}
+		if err := os.WriteFile(original, data, perm); err != nil {
 			util.LogError("[SSL部署] 恢复备份写入失败: %s: %v", original, err)
 		} else {
 			util.LogInfo("[SSL部署] 已恢复: %s", original)

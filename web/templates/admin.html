@@ -893,6 +893,26 @@
         color: #00ff88;
       }
 
+      .deploy-server-ssl-status.no-write {
+        background: rgba(244, 67, 54, 0.15);
+        color: #f44336;
+      }
+
+      .deploy-permission-warning {
+        padding: 10px 12px;
+        margin-bottom: 12px;
+        background: rgba(244, 67, 54, 0.08);
+        border: 1px solid rgba(244, 67, 54, 0.2);
+        border-radius: 6px;
+        color: #f44336;
+        font-size: 0.9em;
+        line-height: 1.5;
+      }
+
+      .deploy-permission-warning strong {
+        color: #f44336;
+      }
+
       .deploy-server-badges {
         display: flex;
         flex-direction: column;
@@ -2386,6 +2406,7 @@
         const matched = data.matched || [];
         const unmatched = data.unmatched || [];
         const certDomains = data.certDomains || [];
+        const allWritable = data.allWritable !== false;
 
         if (matched.length === 0 && unmatched.length === 0) {
           body.innerHTML =
@@ -2397,6 +2418,13 @@
         let html = '';
 
         html += '<div class="deploy-cert-domains"><strong>证书域名：</strong>' + certDomains.map((d) => escapeHtml(d)).join(', ') + '</div>';
+
+        if (!allWritable) {
+          html += '<div class="deploy-permission-warning">';
+          html += '<strong>⚠ 权限不足：</strong>部分配置文件无写入权限，无法部署。';
+          html += '请使用 <code>sudo</code> 启动服务，或调整配置文件权限后重试。';
+          html += '</div>';
+        }
 
         html += '<div class="deploy-server-list">';
 
@@ -2442,6 +2470,9 @@
           badges += '<span class="deploy-server-ssl-status auto-renew">自动续期</span>';
         } else {
           badges += '<span class="deploy-server-ssl-status no-ssl">未设置自动续期</span>';
+        }
+        if (srv.writable === false) {
+          badges += '<span class="deploy-server-ssl-status no-write">无写入权限</span>';
         }
         badges += '</div>';
 
@@ -2495,14 +2526,24 @@
         }
 
         const servers = [];
+        const unwritableFiles = [];
         checkboxes.forEach(function (cb) {
           try {
-            servers.push(JSON.parse(cb.dataset.server));
+            const srv = JSON.parse(cb.dataset.server);
+            servers.push(srv);
+            if (srv.writable === false && unwritableFiles.indexOf(srv.configFile) === -1) {
+              unwritableFiles.push(srv.configFile);
+            }
           } catch (e) {}
         });
 
         if (servers.length === 0) {
           showAlert('提示', '解析站点数据失败', 'error');
+          return;
+        }
+
+        if (unwritableFiles.length > 0) {
+          showAlert('权限不足', '以下配置文件无写入权限，无法部署：\n' + unwritableFiles.join('\n') + '\n\n请使用 sudo 启动服务，或调整文件权限后重试。', 'error');
           return;
         }
 
