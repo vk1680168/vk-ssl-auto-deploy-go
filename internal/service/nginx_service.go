@@ -1178,22 +1178,26 @@ func applySSLToServerBlock(lines []string, certPath, keyPath, certDir string, ca
 	// Insert grouped block at the position of the first removed directive
 	if firstCertLineIdx >= 0 {
 		var block []string
-		if len(oldComments) > 0 {
-			block = append(block, oldComments...)
-			block = append(block, "") // 注释和新指令之间空一行
-		}
 		block = append(block, sslCertLine)
 		block = append(block, sslKeyLine)
+		if len(oldComments) > 0 {
+			block = append(block, "") // 新指令和注释之间空一行
+			block = append(block, oldComments...)
+		}
 
 		final := make([]string, 0, len(result)+len(block))
 		final = append(final, result[:firstCertLineIdx]...)
 		final = append(final, block...)
 		final = append(final, result[firstCertLineIdx+1:]...) // skip placeholder
 		result = final
+
+		// 标记已插入，避免 buildMissingDirectives 重复插入
+		has.sslCert = true
+		has.sslKey = true
 	}
 
-	// Third pass: insert missing directives after server_name
-	if !has.sslCert || !has.sslKey || !has.listenSSL {
+	// Third pass: insert missing directives after server_name (listen、http2、http3、ssl_certificate等)
+	if !has.listenSSL || !has.sslCert || !has.sslKey || (caps.supportsHTTP3 && !has.listenQUIC) || (caps.supportsHTTP2Directive && !has.http2) || (caps.supportsHTTP3 && !has.http3) {
 		newLines := buildMissingDirectives(indent, certPath, keyPath, has, caps)
 		result = insertAfterServerName(result, newLines)
 	}
@@ -1260,15 +1264,15 @@ func replaceSSLCertOnly(lines []string, certPath, keyPath, certDir, indent strin
 		result = append(result, line)
 	}
 
-	// 在第一个被移除的指令位置插入：注释 + 空行 + 新指令
+	// 在第一个被移除的指令位置插入：新指令 + 空行 + 注释
 	if firstCertLineIdx >= 0 {
 		var block []string
-		if len(oldComments) > 0 {
-			block = append(block, oldComments...)
-			block = append(block, "") // 注释和新指令之间空一行
-		}
 		block = append(block, fmt.Sprintf("%sssl_certificate    %s;", indent, certPath))
 		block = append(block, fmt.Sprintf("%sssl_certificate_key    %s;", indent, keyPath))
+		if len(oldComments) > 0 {
+			block = append(block, "") // 新指令和注释之间空一行
+			block = append(block, oldComments...)
+		}
 
 		final := make([]string, 0, len(result)+len(block))
 		final = append(final, result[:firstCertLineIdx]...)
@@ -1384,9 +1388,17 @@ type existingDirectives struct {
 
 func detectExistingDirectives(lines []string) existingDirectives {
 	var has existingDirectives
+	depth := 0
 	for _, line := range lines {
 		t := strings.TrimSpace(line)
 		tLower := strings.ToLower(t)
+
+		// 跟踪嵌套深度，只检测 server 块顶层（depth==1）的指令
+		prevDepth := depth
+		depth += strings.Count(line, "{") - strings.Count(line, "}")
+		if prevDepth > 1 {
+			continue
+		}
 
 		if strings.HasPrefix(t, "listen ") && strings.Contains(t, "443") && strings.Contains(t, "ssl") {
 			has.listenSSL = true
@@ -1440,7 +1452,7 @@ func detectExistingDirectives(lines []string) existingDirectives {
 	return has
 }
 
-// buildMissingDirectives 构建需要插入到 server_name 之后的指令（listen 相关）
+// buildMissingDirectives 构建需要插入到 server_name 之后的指令（listen、ssl_certificate等）
 func buildMissingDirectives(indent, certPath, keyPath string, has existingDirectives, caps nginxCapabilities) []string {
 	var newLines []string
 	if !has.listenSSL {
