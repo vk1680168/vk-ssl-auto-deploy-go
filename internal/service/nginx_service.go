@@ -1204,6 +1204,12 @@ func applySSLToServerBlock(lines []string, certPath, keyPath, certDir string, ca
 		if len(sslBlockLines) > 0 {
 			result = insertBeforeClosingBrace(result, sslBlockLines)
 		}
+	} else if caps.supportsHTTP3 && !has.altSvcHeader {
+		// 非宝塔环境下，如果支持HTTP/3，也需要添加Alt-Svc头以便浏览器发现h3协议
+		altSvcLines := []string{
+			indent + `add_header Alt-Svc 'h3=":443"; ma=2592000; persist=1';`,
+		}
+		result = insertBeforeClosingBrace(result, altSvcLines)
 	}
 
 	return result
