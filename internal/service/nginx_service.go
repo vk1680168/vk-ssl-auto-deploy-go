@@ -3,11 +3,14 @@ package service
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,7 +34,20 @@ const (
 	NginxCodeSuccess = 0 // 操作成功
 	NginxCodeSkipped = 1 // 跳过（未配置nginxDir）
 	NginxCodeError   = 2 // 操作失败
+
+	backupBaseDir = "/vk-ssl/nginx-config-backup"
 )
+
+// DeployRecord 部署记录
+type DeployRecord struct {
+	ID            string            `json:"id"`            // 时间戳ID
+	Time          string            `json:"time"`          // 部署时间
+	CertFileName  string            `json:"certFileName"`  // 证书文件名
+	ModifiedFiles []string          `json:"modifiedFiles"` // 修改的配置文件
+	BackupFiles   map[string]string `json:"backupFiles"`   // 原始路径 -> 备份路径
+	Success       bool              `json:"success"`       // 是否成功
+	Message       string            `json:"message"`       // 部署结果消息
+}
 
 // NginxResult Nginx操作结果
 type NginxResult struct {
@@ -392,6 +408,10 @@ func (s *NginxService) ParseServerBlocks(nginxTOutput string) []NginxServerBlock
 			currentFile = strings.TrimSpace(matches[1])
 			continue
 		}
+		// 忽略 /vk-ssl/ 目录下的配置文件（备份文件）
+		if strings.Contains(currentFile, "/vk-ssl/") {
+			continue
+		}
 		fullLines = append(fullLines, struct {
 			line string
 			file string
@@ -660,6 +680,9 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 		}
 	}
 
+	// 检测nginx能力
+	caps := s.DetectCapabilities()
+
 	// 按配置文件分组，避免同一文件多次读写
 	fileGroups := make(map[string][]NginxServerBlock)
 	for _, srv := range servers {
@@ -667,7 +690,7 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 	}
 
 	modifiedFiles := []string{}
-	backups := make(map[string]string) // original path -> backup path
+	backups := make(map[string]string)        // original path -> backup path
 	origPerms := make(map[string]os.FileMode) // 保存原始文件权限
 
 	for configFile, srvBlocks := range fileGroups {
@@ -698,8 +721,21 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 			}
 		}
 
-		// 创建备份，保留原始文件权限
-		backupPath := configFile + ".bak"
+		// 创建备份，保留原始文件权限，备份到 /vk-ssl/nginx-config-backup/ 目录（带时间戳）
+		timestamp := time.Now().Format("20060102_150405")
+		backupDir := filepath.Join(backupBaseDir, timestamp)
+		if err := os.MkdirAll(backupDir, 0755); err != nil {
+			s.restoreBackups(backups, origPerms)
+			return &NginxResult{
+				Code:    NginxCodeError,
+				Success: false,
+				Message: fmt.Sprintf("创建备份目录失败: %s", backupDir),
+				Error:   err.Error(),
+			}
+		}
+		// 用安全文件名：把路径中的 / 替换为 _
+		safeFileName := strings.ReplaceAll(strings.TrimPrefix(configFile, "/"), "/", "_") + ".bak"
+		backupPath := filepath.Join(backupDir, safeFileName)
 		if err := os.WriteFile(backupPath, content, origPerm); err != nil {
 			s.restoreBackups(backups, origPerms)
 			return &NginxResult{
@@ -714,7 +750,7 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 
 		newContent := string(content)
 		for _, srv := range srvBlocks {
-			newContent = updateServerBlockSSL(newContent, srv.ServerNames, certFilePath, keyFilePath, certDir)
+			newContent = updateServerBlockSSL(newContent, srv.ServerNames, certFilePath, keyFilePath, certDir, caps)
 		}
 
 		// 写入修改后的配置，保留原始文件权限
@@ -769,6 +805,10 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 	}
 
 	util.LogSuccess("[SSL部署] 部署成功，已修改 %d 个配置文件", len(modifiedFiles))
+
+	// 保存部署记录
+	s.saveDeployRecord(certFilePath, modifiedFiles, backups, true, "部署成功")
+
 	return &NginxResult{
 		Code:    NginxCodeSuccess,
 		Success: true,
@@ -796,8 +836,214 @@ func (s *NginxService) restoreBackups(backups map[string]string, origPerms map[s
 	}
 }
 
+// saveDeployRecord 保存部署记录到JSON文件
+func (s *NginxService) saveDeployRecord(certFilePath string, modifiedFiles []string, backups map[string]string, success bool, message string) {
+	timestamp := time.Now().Format("20060102_150405")
+	record := DeployRecord{
+		ID:            timestamp,
+		Time:          time.Now().Format("2006-01-02 15:04:05"),
+		CertFileName:  filepath.Base(certFilePath),
+		ModifiedFiles: modifiedFiles,
+		BackupFiles:   backups,
+		Success:       success,
+		Message:       message,
+	}
+
+	recordPath := filepath.Join(backupBaseDir, "records.json")
+
+	// 读取已有记录
+	var records []DeployRecord
+	if data, err := os.ReadFile(recordPath); err == nil {
+		json.Unmarshal(data, &records)
+	}
+
+	// 添加新记录
+	records = append(records, record)
+
+	// 保存
+	data, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		util.LogError("[SSL部署] 保存部署记录失败: %v", err)
+		return
+	}
+	os.MkdirAll(backupBaseDir, 0755)
+	if err := os.WriteFile(recordPath, data, 0644); err != nil {
+		util.LogError("[SSL部署] 写入部署记录失败: %v", err)
+	}
+}
+
+// ListDeployRecords 获取所有部署记录
+func (s *NginxService) ListDeployRecords() []DeployRecord {
+	recordPath := filepath.Join(backupBaseDir, "records.json")
+	data, err := os.ReadFile(recordPath)
+	if err != nil {
+		return []DeployRecord{}
+	}
+
+	var records []DeployRecord
+	if err := json.Unmarshal(data, &records); err != nil {
+		return []DeployRecord{}
+	}
+
+	// 按时间倒序
+	sort.Slice(records, func(i, j int) bool {
+		return records[i].ID > records[j].ID
+	})
+
+	return records
+}
+
+// RestoreDeployRecord 还原指定部署记录
+func (s *NginxService) RestoreDeployRecord(recordID string) *NginxResult {
+	records := s.ListDeployRecords()
+
+	var target *DeployRecord
+	for i := range records {
+		if records[i].ID == recordID {
+			target = &records[i]
+			break
+		}
+	}
+
+	if target == nil {
+		return &NginxResult{
+			Code:    NginxCodeError,
+			Success: false,
+			Message: "未找到该部署记录",
+		}
+	}
+
+	// 还原所有备份文件
+	restoredFiles := []string{}
+	for originalPath, backupPath := range target.BackupFiles {
+		backupData, err := os.ReadFile(backupPath)
+		if err != nil {
+			return &NginxResult{
+				Code:    NginxCodeError,
+				Success: false,
+				Message: fmt.Sprintf("读取备份文件失败: %s", backupPath),
+				Error:   err.Error(),
+			}
+		}
+
+		// 获取原始文件权限
+		perm := os.FileMode(0644)
+		if info, err := os.Stat(originalPath); err == nil {
+			perm = info.Mode().Perm()
+		}
+
+		if err := os.WriteFile(originalPath, backupData, perm); err != nil {
+			return &NginxResult{
+				Code:    NginxCodeError,
+				Success: false,
+				Message: fmt.Sprintf("还原文件失败: %s", originalPath),
+				Error:   err.Error(),
+			}
+		}
+		restoredFiles = append(restoredFiles, originalPath)
+		util.LogInfo("[SSL还原] 已还原: %s", originalPath)
+	}
+
+	// 测试nginx配置
+	nginxDir := s.config.GetNginxDir()
+	if nginxDir != "" {
+		testResult := s.testNginx(nginxDir)
+		if !testResult.Success {
+			return &NginxResult{
+				Code:    NginxCodeError,
+				Success: false,
+				Message: "还原后Nginx配置测试失败",
+				Error:   testResult.Error,
+				Output:  testResult.Output,
+			}
+		}
+
+		// 重载nginx
+		reloadResult := s.Reload()
+		if !reloadResult.Success {
+			return &NginxResult{
+				Code:    NginxCodeError,
+				Success: false,
+				Message: "还原后Nginx重载失败",
+				Error:   reloadResult.Error,
+				Output:  reloadResult.Output,
+			}
+		}
+	}
+
+	util.LogSuccess("[SSL还原] 还原成功，已恢复 %d 个配置文件", len(restoredFiles))
+
+	return &NginxResult{
+		Code:    NginxCodeSuccess,
+		Success: true,
+		Message: fmt.Sprintf("还原成功，已恢复 %d 个配置文件", len(restoredFiles)),
+		Output:  strings.Join(restoredFiles, "\n"),
+	}
+}
+
+// DeleteDeployRecord 删除指定部署记录及其备份文件
+func (s *NginxService) DeleteDeployRecord(recordID string) *NginxResult {
+	recordPath := filepath.Join(backupBaseDir, "records.json")
+	data, err := os.ReadFile(recordPath)
+	if err != nil {
+		return &NginxResult{
+			Code:    NginxCodeError,
+			Success: false,
+			Message: "读取部署记录失败",
+			Error:   err.Error(),
+		}
+	}
+
+	var records []DeployRecord
+	if err := json.Unmarshal(data, &records); err != nil {
+		return &NginxResult{
+			Code:    NginxCodeError,
+			Success: false,
+			Message: "解析部署记录失败",
+			Error:   err.Error(),
+		}
+	}
+
+	var target *DeployRecord
+	newRecords := make([]DeployRecord, 0, len(records))
+	for i := range records {
+		if records[i].ID == recordID {
+			target = &records[i]
+		} else {
+			newRecords = append(newRecords, records[i])
+		}
+	}
+
+	if target == nil {
+		return &NginxResult{
+			Code:    NginxCodeError,
+			Success: false,
+			Message: "未找到该部署记录",
+		}
+	}
+
+	// 删除备份文件
+	for _, backupPath := range target.BackupFiles {
+		os.Remove(backupPath)
+	}
+
+	// 尝试删除该记录对应的备份目录（如果为空）
+	backupDir := filepath.Join(backupBaseDir, target.ID)
+	os.Remove(backupDir) // 只有空目录才会被删除
+
+	// 保存更新后的记录
+	newData, _ := json.MarshalIndent(newRecords, "", "  ")
+	os.WriteFile(recordPath, newData, 0644)
+
+	return &NginxResult{
+		Code:    NginxCodeSuccess,
+		Success: true,
+		Message: "已删除部署记录",
+	}
+}
+
 // updateServerBlockSSL 在配置文件内容中找到匹配的server块并更新SSL指令
-func updateServerBlockSSL(content string, serverNames []string, certPath, keyPath, certDir string) string {
+func updateServerBlockSSL(content string, serverNames []string, certPath, keyPath, certDir string, caps nginxCapabilities) string {
 	lines := strings.Split(content, "\n")
 	result := make([]string, 0, len(lines))
 
@@ -842,7 +1088,7 @@ func updateServerBlockSSL(content string, serverNames []string, certPath, keyPat
 		serverLines := lines[serverStart : serverEnd+1]
 
 		if serverBlockContainsNames(serverLines, serverNames) {
-			serverLines = applySSLToServerBlock(serverLines, certPath, keyPath, certDir)
+			serverLines = applySSLToServerBlock(serverLines, certPath, keyPath, certDir, caps)
 		}
 
 		result = append(result, serverLines...)
@@ -870,7 +1116,7 @@ func serverBlockContainsNames(lines []string, targetNames []string) bool {
 	return false
 }
 
-func applySSLToServerBlock(lines []string, certPath, keyPath, certDir string) []string {
+func applySSLToServerBlock(lines []string, certPath, keyPath, certDir string, caps nginxCapabilities) []string {
 	// Detect indent from server block content
 	indent := "    "
 	for _, line := range lines {
@@ -887,7 +1133,12 @@ func applySSLToServerBlock(lines []string, certPath, keyPath, certDir string) []
 	// First pass: scan existing directives
 	has := detectExistingDirectives(lines)
 
-	// Second pass: remove old ssl_certificate / ssl_certificate_key, collect comments for non-managed paths
+	// 保守策略：如果已有 ssl_certificate 和 ssl_certificate_key（非注释），只替换它们的值，不改变其他配置
+	if has.sslCert && has.sslKey {
+		return replaceSSLCertOnly(lines, certPath, keyPath, certDir, indent)
+	}
+
+	// 原有完整部署逻辑（仅在配置中没有 ssl_certificate/ssl_certificate_key 时才走这条路径）
 	sslCertLine := fmt.Sprintf("%sssl_certificate    %s;", indent, certPath)
 	sslKeyLine := fmt.Sprintf("%sssl_certificate_key    %s;", indent, keyPath)
 
@@ -940,36 +1191,150 @@ func applySSLToServerBlock(lines []string, certPath, keyPath, certDir string) []
 
 	// Third pass: insert missing directives after server_name
 	if !has.sslCert || !has.sslKey || !has.listenSSL {
-		newLines := buildMissingDirectives(indent, certPath, keyPath, has)
+		newLines := buildMissingDirectives(indent, certPath, keyPath, has, caps)
 		result = insertAfterServerName(result, newLines)
 	}
 
-	// Fourth pass: insert #SSL-END block before closing brace if there are extra directives to add
-	sslBlockLines := buildSSLBlock(indent, has)
-	if len(sslBlockLines) > 0 {
-		result = insertBeforeClosingBrace(result, sslBlockLines)
+	// 仅在宝塔环境下才插入额外的SSL配置块（重定向、ssl_protocols等）
+	if caps.isBaota {
+		sslBlockLines := buildSSLBlock(indent, has, caps)
+		if len(sslBlockLines) > 0 {
+			result = insertBeforeClosingBrace(result, sslBlockLines)
+		}
 	}
 
 	return result
 }
 
+// replaceSSLCertOnly 仅替换 ssl_certificate 和 ssl_certificate_key 的值，不修改其他配置
+func replaceSSLCertOnly(lines []string, certPath, keyPath, certDir, indent string) []string {
+	result := make([]string, 0, len(lines)+4)
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+
+		if strings.HasPrefix(trimmed, "ssl_certificate ") && !strings.HasPrefix(trimmed, "ssl_certificate_key") {
+			oldPath := extractDirectiveValue(trimmed, "ssl_certificate")
+			// 如果旧路径不在证书目录下，添加注释保留原值
+			if oldPath != "" && !isPathUnderDir(oldPath, certDir) {
+				result = append(result, indent+"#ssl_certificate    "+oldPath+";  #replaced_by_vk_ssl")
+			}
+			result = append(result, fmt.Sprintf("%sssl_certificate    %s;", indent, certPath))
+			continue
+		}
+		if strings.HasPrefix(trimmed, "ssl_certificate_key ") {
+			oldPath := extractDirectiveValue(trimmed, "ssl_certificate_key")
+			if oldPath != "" && !isPathUnderDir(oldPath, certDir) {
+				result = append(result, indent+"#ssl_certificate_key    "+oldPath+";  #replaced_by_vk_ssl")
+			}
+			result = append(result, fmt.Sprintf("%sssl_certificate_key    %s;", indent, keyPath))
+			continue
+		}
+
+		result = append(result, line)
+	}
+	return result
+}
+
+// nginxCapabilities describes what features the nginx binary supports
+type nginxCapabilities struct {
+	supportsHTTP2Directive bool // nginx >= 1.25.1 supports "http2 on;" directive
+	supportsHTTP3          bool // compiled with --with-http_v3_module
+	supportsTLS13          bool // built with OpenSSL >= 1.1.1 (supports TLSv1.3)
+	isBaota                bool // 是否为宝塔环境
+}
+
+// DetectCapabilities checks nginx -V output to determine supported features
+func (s *NginxService) DetectCapabilities() nginxCapabilities {
+	caps := nginxCapabilities{}
+	nginxDir := s.config.GetNginxDir()
+	if nginxDir == "" {
+		return caps
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, nginxDir, "-V")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		util.LogDim("[Nginx] 无法检测nginx能力: %v", err)
+		return caps
+	}
+
+	outputStr := string(output)
+
+	// Check for HTTP/3 module
+	if strings.Contains(outputStr, "--with-http_v3_module") {
+		caps.supportsHTTP3 = true
+	}
+
+	// Check OpenSSL version for TLS 1.3 support (OpenSSL >= 1.1.1)
+	sslRe := regexp.MustCompile(`built with OpenSSL (\d+)\.(\d+)\.(\d+)`)
+	if matches := sslRe.FindStringSubmatch(outputStr); len(matches) == 4 {
+		sslMajor, _ := strconv.Atoi(matches[1])
+		sslMinor, _ := strconv.Atoi(matches[2])
+		sslPatch, _ := strconv.Atoi(matches[3])
+		if sslMajor > 1 || (sslMajor == 1 && sslMinor > 1) || (sslMajor == 1 && sslMinor == 1 && sslPatch >= 1) {
+			caps.supportsTLS13 = true
+		}
+	} else if strings.Contains(outputStr, "BoringSSL") || strings.Contains(outputStr, "LibreSSL") {
+		// BoringSSL and recent LibreSSL support TLS 1.3
+		caps.supportsTLS13 = true
+	}
+
+	// Check nginx version for http2 directive support (>= 1.25.1)
+	versionRe := regexp.MustCompile(`nginx/(\d+)\.(\d+)\.(\d+)`)
+	if matches := versionRe.FindStringSubmatch(outputStr); len(matches) == 4 {
+		major, _ := strconv.Atoi(matches[1])
+		minor, _ := strconv.Atoi(matches[2])
+		patch, _ := strconv.Atoi(matches[3])
+		if major > 1 || (major == 1 && minor > 25) || (major == 1 && minor == 25 && patch >= 1) {
+			caps.supportsHTTP2Directive = true
+		}
+	}
+
+	// 检测宝塔环境
+	if isBaotaEnvironment(nginxDir) {
+		caps.isBaota = true
+	}
+
+	util.LogInfo("[Nginx] 能力检测: HTTP/2指令=%v, HTTP/3=%v, TLS1.3=%v, 宝塔=%v", caps.supportsHTTP2Directive, caps.supportsHTTP3, caps.supportsTLS13, caps.isBaota)
+	return caps
+}
+
+// isBaotaEnvironment 检测是否为宝塔环境
+func isBaotaEnvironment(nginxPath string) bool {
+	// 方式1: nginx路径特征
+	if strings.Contains(nginxPath, "/www/server/") {
+		return true
+	}
+	// 方式2: 宝塔面板标志文件
+	btPaths := []string{"/www/server/panel/class/panelPlugin.py", "/www/server/panel/BT-Panel"}
+	for _, p := range btPaths {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 type existingDirectives struct {
-	listenSSL          bool // listen 443 ssl
-	listenQUIC         bool // listen 443 quic
-	http2              bool // http2 on
-	http3              bool // http3 on
-	sslCert            bool // ssl_certificate
-	sslKey             bool // ssl_certificate_key
-	sslProtocols       bool // ssl_protocols
-	sslCiphers         bool // ssl_ciphers
-	sslPreferCiphers   bool // ssl_prefer_server_ciphers
-	sslSessionTickets  bool // ssl_session_tickets
-	sslSessionCache    bool // ssl_session_cache
-	sslSessionTimeout  bool // ssl_session_timeout
-	hstsHeader         bool // add_header Strict-Transport-Security
-	altSvcHeader       bool // add_header Alt-Svc
-	errorPage497       bool // error_page 497
-	httpToHttpsBlock   bool // #HTTP_TO_HTTPS_START
+	listenSSL         bool // listen 443 ssl
+	listenQUIC        bool // listen 443 quic
+	http2             bool // http2 on
+	http3             bool // http3 on
+	sslCert           bool // ssl_certificate
+	sslKey            bool // ssl_certificate_key
+	sslProtocols      bool // ssl_protocols
+	sslCiphers        bool // ssl_ciphers
+	sslPreferCiphers  bool // ssl_prefer_server_ciphers
+	sslSessionTickets bool // ssl_session_tickets
+	sslSessionCache   bool // ssl_session_cache
+	sslSessionTimeout bool // ssl_session_timeout
+	hstsHeader        bool // add_header Strict-Transport-Security
+	altSvcHeader      bool // add_header Alt-Svc
+	errorPage497      bool // error_page 497
+	httpToHttpsBlock  bool // #HTTP_TO_HTTPS_START
 }
 
 func detectExistingDirectives(lines []string) existingDirectives {
@@ -1031,18 +1396,18 @@ func detectExistingDirectives(lines []string) existingDirectives {
 }
 
 // buildMissingDirectives 构建需要插入到 server_name 之后的指令（listen 相关）
-func buildMissingDirectives(indent, certPath, keyPath string, has existingDirectives) []string {
+func buildMissingDirectives(indent, certPath, keyPath string, has existingDirectives, caps nginxCapabilities) []string {
 	var newLines []string
 	if !has.listenSSL {
 		newLines = append(newLines, indent+"listen 443 ssl;")
 	}
-	if !has.listenQUIC {
+	if caps.supportsHTTP3 && !has.listenQUIC {
 		newLines = append(newLines, indent+"listen 443 quic;")
 	}
-	if !has.http2 {
+	if caps.supportsHTTP2Directive && !has.http2 {
 		newLines = append(newLines, indent+"http2 on;")
 	}
-	if !has.http3 {
+	if caps.supportsHTTP3 && !has.http3 {
 		newLines = append(newLines, indent+"http3 on;")
 	}
 	if !has.sslCert {
@@ -1055,7 +1420,7 @@ func buildMissingDirectives(indent, certPath, keyPath string, has existingDirect
 }
 
 // buildSSLBlock 构建需要插入到 server 块末尾的 SSL 配置
-func buildSSLBlock(indent string, has existingDirectives) []string {
+func buildSSLBlock(indent string, has existingDirectives, caps nginxCapabilities) []string {
 	var lines []string
 
 	if !has.httpToHttpsBlock {
@@ -1075,7 +1440,11 @@ func buildSSLBlock(indent string, has existingDirectives) []string {
 	}
 
 	if !has.sslProtocols {
-		lines = append(lines, indent+"ssl_protocols TLSv1.1 TLSv1.2 TLSv1.3;")
+		if caps.supportsTLS13 {
+			lines = append(lines, indent+"ssl_protocols TLSv1.1 TLSv1.2 TLSv1.3;")
+		} else {
+			lines = append(lines, indent+"ssl_protocols TLSv1.1 TLSv1.2;")
+		}
 	}
 	if !has.sslCiphers {
 		lines = append(lines, indent+"ssl_ciphers EECDH+CHACHA20:EECDH+CHACHA20-draft:EECDH+AES128:RSA+AES128:EECDH+AES256:RSA+AES256:EECDH+3DES:RSA+3DES:!MD5;")
@@ -1095,7 +1464,7 @@ func buildSSLBlock(indent string, has existingDirectives) []string {
 	if !has.hstsHeader {
 		lines = append(lines, indent+`add_header Strict-Transport-Security "max-age=31536000";`)
 	}
-	if !has.altSvcHeader {
+	if caps.supportsHTTP3 && !has.altSvcHeader {
 		lines = append(lines, indent+`add_header Alt-Svc 'h3=":443"; ma=2592000; persist=1';`)
 	}
 	if !has.errorPage497 {

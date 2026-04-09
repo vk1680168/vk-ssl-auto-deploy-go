@@ -6,10 +6,11 @@ import (
 	"io/fs"
 	"net/http"
 
-	"github.com/gin-gonic/gin"
 	"vk-ssl-auto-deploy-go/internal/config"
 	"vk-ssl-auto-deploy-go/internal/service"
 	"vk-ssl-auto-deploy-go/internal/util"
+
+	"github.com/gin-gonic/gin"
 )
 
 // Server HTTP服务器
@@ -94,6 +95,9 @@ func (s *Server) SetupRouter() *gin.Engine {
 		adminAPI.GET("/cert/download/:fileName", s.AuthMiddleware(), s.DownloadCert)
 		adminAPI.POST("/nginx/scan-servers", s.AuthMiddleware(), s.ScanNginxServers)
 		adminAPI.POST("/nginx/deploy-ssl", s.AuthMiddleware(), s.DeploySSLToNginx)
+		adminAPI.GET("/nginx/deploy-records", s.AuthMiddleware(), s.GetDeployRecords)
+		adminAPI.POST("/nginx/deploy-restore", s.AuthMiddleware(), s.RestoreDeployRecord)
+		adminAPI.POST("/nginx/deploy-record/delete", s.AuthMiddleware(), s.DeleteDeployRecord)
 		adminAPI.GET("/system/update/check", s.AuthMiddleware(), s.CheckSystemUpdate)
 		adminAPI.POST("/system/update/execute", s.AuthMiddleware(), s.ExecuteSystemUpdate)
 		adminAPI.GET("/system/update/state", s.AuthMiddleware(), s.GetSystemUpdateState)

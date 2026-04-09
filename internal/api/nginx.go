@@ -6,9 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gin-gonic/gin"
 	"vk-ssl-auto-deploy-go/internal/service"
 	"vk-ssl-auto-deploy-go/internal/util"
+
+	"github.com/gin-gonic/gin"
 )
 
 // ScanNginxServers 扫描nginx配置中的server块并与证书域名匹配
@@ -158,6 +159,96 @@ func (s *Server) DeploySSLToNginx(c *gin.Context) {
 			"msg":    result.Message,
 			"error":  result.Error,
 			"output": result.Output,
+		})
+	}
+}
+
+// GetDeployRecords 获取部署记录列表
+func (s *Server) GetDeployRecords(c *gin.Context) {
+	nginxService := s.certService.GetNginxService()
+	records := nginxService.ListDeployRecords()
+
+	c.JSON(http.StatusOK, gin.H{
+		"code": 0,
+		"msg":  "success",
+		"data": records,
+	})
+}
+
+// RestoreDeployRecord 还原指定部署记录
+func (s *Server) RestoreDeployRecord(c *gin.Context) {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.ID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code": 400,
+			"msg":  "缺少id参数",
+		})
+		return
+	}
+
+	// 验证ID格式，防止路径遍历
+	if strings.Contains(req.ID, "..") || strings.Contains(req.ID, "/") || strings.Contains(req.ID, "\\") {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code": 400,
+			"msg":  "非法ID",
+		})
+		return
+	}
+
+	nginxService := s.certService.GetNginxService()
+	result := nginxService.RestoreDeployRecord(req.ID)
+
+	if result.Success {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 0,
+			"msg":  result.Message,
+		})
+	} else {
+		c.JSON(http.StatusOK, gin.H{
+			"code":   500,
+			"msg":    result.Message,
+			"error":  result.Error,
+			"output": result.Output,
+		})
+	}
+}
+
+// DeleteDeployRecord 删除指定部署记录
+func (s *Server) DeleteDeployRecord(c *gin.Context) {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.ID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code": 400,
+			"msg":  "缺少id参数",
+		})
+		return
+	}
+
+	if strings.Contains(req.ID, "..") || strings.Contains(req.ID, "/") || strings.Contains(req.ID, "\\") {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code": 400,
+			"msg":  "非法ID",
+		})
+		return
+	}
+
+	nginxService := s.certService.GetNginxService()
+	result := nginxService.DeleteDeployRecord(req.ID)
+
+	if result.Success {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 0,
+			"msg":  result.Message,
+		})
+	} else {
+		c.JSON(http.StatusOK, gin.H{
+			"code":  500,
+			"msg":   result.Message,
+			"error": result.Error,
 		})
 	}
 }

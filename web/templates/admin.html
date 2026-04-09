@@ -1158,6 +1158,7 @@
             <input type="text" id="certSearch" placeholder="搜索证书域名..." />
           </div>
           <div class="action-buttons">
+            <button class="btn-secondary" onclick="openDeployRecordsModal()">部署记录</button>
             <button class="btn-secondary" onclick="loadCertList()">刷新证书列表</button>
           </div>
           <div id="certListContainer">
@@ -1208,6 +1209,23 @@
         </div>
         <div id="deployModalBody">
           <div class="deploy-loading">扫描Nginx配置中...</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 部署记录弹窗 -->
+    <div id="deployRecordsModal" class="modal">
+      <div class="modal-content" style="max-width: 750px">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title">部署记录</h2>
+          </div>
+          <div>
+            <button class="close-btn" onclick="closeDeployRecordsModal()">&times;</button>
+          </div>
+        </div>
+        <div id="deployRecordsBody" style="max-height: 60vh; overflow-y: auto; padding: 16px">
+          <div class="loading">加载中...</div>
         </div>
       </div>
     </div>
@@ -2603,6 +2621,107 @@
           clearInterval(scheduleInfoTimer);
         }
       });
+
+      // ========== 部署记录功能 ==========
+      function openDeployRecordsModal() {
+        document.getElementById('deployRecordsModal').classList.add('show');
+        loadDeployRecords();
+      }
+
+      function closeDeployRecordsModal() {
+        document.getElementById('deployRecordsModal').classList.remove('show');
+      }
+
+      async function loadDeployRecords() {
+        const body = document.getElementById('deployRecordsBody');
+        body.innerHTML = '<div class="loading">加载中...</div>';
+        try {
+          const response = await authenticatedFetch('/admin/api/nginx/deploy-records');
+          const result = await response.json();
+          if (result.code === 0) {
+            renderDeployRecords(result.data || []);
+          } else {
+            body.innerHTML = '<div style="color:#ff6b6b;padding:20px;text-align:center">' + (result.msg || '加载失败') + '</div>';
+          }
+        } catch (e) {
+          body.innerHTML = '<div style="color:#ff6b6b;padding:20px;text-align:center">请求失败</div>';
+        }
+      }
+
+      function renderDeployRecords(records) {
+        const body = document.getElementById('deployRecordsBody');
+        if (records.length === 0) {
+          body.innerHTML = '<div style="color:#888;padding:40px;text-align:center">暂无部署记录</div>';
+          return;
+        }
+        let html = '';
+        records.forEach(function (r) {
+          const statusColor = r.success ? '#51cf66' : '#ff6b6b';
+          const statusText = r.success ? '成功' : '失败';
+          const files = (r.modifiedFiles || []).map(function (f) { return '<div style="font-size:12px;color:#aaa;padding:1px 0">' + escapeHtml(f) + '</div>'; }).join('');
+          html += '<div style="border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:14px;margin-bottom:10px;background:rgba(255,255,255,0.03)">';
+          html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">';
+          html += '<div>';
+          html += '<span style="color:#e0e0e0;font-weight:500">' + escapeHtml(r.certFileName || '') + '</span>';
+          html += '<span style="color:' + statusColor + ';font-size:12px;margin-left:8px;padding:2px 8px;background:' + statusColor + '22;border-radius:4px">' + statusText + '</span>';
+          html += '</div>';
+          html += '<span style="color:#888;font-size:12px">' + escapeHtml(r.time || '') + '</span>';
+          html += '</div>';
+          if (files) {
+            html += '<div style="margin-bottom:8px">' + files + '</div>';
+          }
+          html += '<div style="display:flex;gap:8px;justify-content:flex-end">';
+          if (r.success) {
+            html += '<button class="btn-secondary" style="flex:none;padding:4px 12px;font-size:12px" onclick="restoreDeployRecord(\'' + escapeHtml(r.id) + '\')">还原</button>';
+          }
+          html += '<button class="btn-secondary" style="flex:none;padding:4px 12px;font-size:12px;color:#ff6b6b;border-color:#ff6b6b44" onclick="deleteDeployRecord(\'' + escapeHtml(r.id) + '\')">删除</button>';
+          html += '</div>';
+          html += '</div>';
+        });
+        body.innerHTML = html;
+      }
+
+      async function restoreDeployRecord(id) {
+        const confirmed = await showConfirm('确认还原', '确定要还原此部署记录吗？将会用备份文件覆盖当前Nginx配置并重载。');
+        if (!confirmed) return;
+        try {
+          const response = await authenticatedFetch('/admin/api/nginx/deploy-restore', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: id }),
+          });
+          const result = await response.json();
+          if (result.code === 0) {
+            showAlert('还原成功', result.msg || '还原成功', 'success');
+            loadDeployRecords();
+          } else {
+            showAlert('还原失败', result.msg || '还原失败', 'error');
+          }
+        } catch (e) {
+          showAlert('请求失败', '还原请求失败', 'error');
+        }
+      }
+
+      async function deleteDeployRecord(id) {
+        const confirmed = await showConfirm('确认删除', '确定要删除此部署记录及其备份文件吗？删除后无法还原。');
+        if (!confirmed) return;
+        try {
+          const response = await authenticatedFetch('/admin/api/nginx/deploy-record/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: id }),
+          });
+          const result = await response.json();
+          if (result.code === 0) {
+            showAlert('删除成功', '已删除部署记录', 'success');
+            loadDeployRecords();
+          } else {
+            showAlert('删除失败', result.msg || '删除失败', 'error');
+          }
+        } catch (e) {
+          showAlert('请求失败', '删除请求失败', 'error');
+        }
+      }
     </script>
   </body>
 </html>
