@@ -1178,7 +1178,10 @@ func applySSLToServerBlock(lines []string, certPath, keyPath, certDir string, ca
 	// Insert grouped block at the position of the first removed directive
 	if firstCertLineIdx >= 0 {
 		var block []string
-		block = append(block, oldComments...)
+		if len(oldComments) > 0 {
+			block = append(block, oldComments...)
+			block = append(block, "") // 注释和新指令之间空一行
+		}
 		block = append(block, sslCertLine)
 		block = append(block, sslKeyLine)
 
@@ -1208,30 +1211,66 @@ func applySSLToServerBlock(lines []string, certPath, keyPath, certDir string, ca
 
 // replaceSSLCertOnly 仅替换 ssl_certificate 和 ssl_certificate_key 的值，不修改其他配置
 func replaceSSLCertOnly(lines []string, certPath, keyPath, certDir, indent string) []string {
-	result := make([]string, 0, len(lines)+4)
+	var oldComments []string
+	firstCertLineIdx := -1
+
+	result := make([]string, 0, len(lines)+6)
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 
+		// 收集已有的 #replaced_by_vk_ssl 注释行
+		if strings.HasPrefix(trimmed, "#ssl_certificate") && strings.Contains(trimmed, "#replaced_by_vk_ssl") {
+			oldComments = append(oldComments, line)
+			if firstCertLineIdx < 0 {
+				firstCertLineIdx = len(result)
+				result = append(result, "") // placeholder
+			}
+			continue
+		}
+
 		if strings.HasPrefix(trimmed, "ssl_certificate ") && !strings.HasPrefix(trimmed, "ssl_certificate_key") {
 			oldPath := extractDirectiveValue(trimmed, "ssl_certificate")
-			// 如果旧路径不在证书目录下，添加注释保留原值
 			if oldPath != "" && !isPathUnderDir(oldPath, certDir) {
-				result = append(result, indent+"#ssl_certificate    "+oldPath+";  #replaced_by_vk_ssl")
+				oldComments = append(oldComments, indent+"#ssl_certificate    "+oldPath+";  #replaced_by_vk_ssl")
 			}
-			result = append(result, fmt.Sprintf("%sssl_certificate    %s;", indent, certPath))
+			if firstCertLineIdx < 0 {
+				firstCertLineIdx = len(result)
+				result = append(result, "") // placeholder
+			}
 			continue
 		}
 		if strings.HasPrefix(trimmed, "ssl_certificate_key ") {
 			oldPath := extractDirectiveValue(trimmed, "ssl_certificate_key")
 			if oldPath != "" && !isPathUnderDir(oldPath, certDir) {
-				result = append(result, indent+"#ssl_certificate_key    "+oldPath+";  #replaced_by_vk_ssl")
+				oldComments = append(oldComments, indent+"#ssl_certificate_key    "+oldPath+";  #replaced_by_vk_ssl")
 			}
-			result = append(result, fmt.Sprintf("%sssl_certificate_key    %s;", indent, keyPath))
+			if firstCertLineIdx < 0 {
+				firstCertLineIdx = len(result)
+				result = append(result, "") // placeholder
+			}
 			continue
 		}
 
 		result = append(result, line)
 	}
+
+	// 在第一个被移除的指令位置插入：注释 + 空行 + 新指令
+	if firstCertLineIdx >= 0 {
+		var block []string
+		if len(oldComments) > 0 {
+			block = append(block, oldComments...)
+			block = append(block, "") // 注释和新指令之间空一行
+		}
+		block = append(block, fmt.Sprintf("%sssl_certificate    %s;", indent, certPath))
+		block = append(block, fmt.Sprintf("%sssl_certificate_key    %s;", indent, keyPath))
+
+		final := make([]string, 0, len(result)+len(block))
+		final = append(final, result[:firstCertLineIdx]...)
+		final = append(final, block...)
+		final = append(final, result[firstCertLineIdx+1:]...) // skip placeholder
+		result = final
+	}
+
 	return result
 }
 
