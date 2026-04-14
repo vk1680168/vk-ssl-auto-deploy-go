@@ -34,8 +34,6 @@ const (
 	NginxCodeSuccess = 0 // 操作成功
 	NginxCodeSkipped = 1 // 跳过（未配置nginxDir）
 	NginxCodeError   = 2 // 操作失败
-
-	backupBaseDir = "/vk-ssl/nginx-config-backup"
 )
 
 // DeployRecord 部署记录
@@ -319,6 +317,89 @@ func isWindows() bool {
 	return os.PathSeparator == '\\' && os.PathListSeparator == ';'
 }
 
+func (s *NginxService) getRuntimeBaseDir() string {
+	if s != nil && s.config != nil {
+		if cfgPath := strings.TrimSpace(s.config.GetFilePath()); cfgPath != "" {
+			baseDir := filepath.Dir(cfgPath)
+			if absDir, err := filepath.Abs(baseDir); err == nil {
+				return absDir
+			}
+			return baseDir
+		}
+	}
+
+	if exePath, err := os.Executable(); err == nil {
+		return filepath.Dir(exePath)
+	}
+
+	if wd, err := os.Getwd(); err == nil {
+		return wd
+	}
+
+	return "."
+}
+
+func (s *NginxService) getBackupBaseDir() string {
+	return filepath.Join(s.getRuntimeBaseDir(), "nginx-config-backup")
+}
+
+func sanitizeBackupFileName(filePath string) string {
+	cleanPath := filepath.Clean(strings.TrimSpace(filePath))
+	if cleanPath == "" || cleanPath == "." {
+		return "unknown.bak"
+	}
+
+	replacer := strings.NewReplacer(
+		":", "_",
+		"\\", "_",
+		"/", "_",
+	)
+	safeName := replacer.Replace(cleanPath)
+	safeName = strings.Trim(safeName, " ._")
+	if safeName == "" {
+		safeName = "unknown"
+	}
+
+	return safeName + ".bak"
+}
+
+func isPathWithinDir(targetPath, baseDir string) bool {
+	if targetPath == "" || baseDir == "" {
+		return false
+	}
+
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		absTarget = filepath.Clean(targetPath)
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		absBase = filepath.Clean(baseDir)
+	}
+
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return false
+	}
+
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func trimOptionalQuotes(value string) string {
+	value = strings.TrimSpace(value)
+	value = strings.Trim(value, `"`)
+	return strings.TrimSpace(value)
+}
+
+func formatNginxPath(filePath string) string {
+	cleanPath := trimOptionalQuotes(filePath)
+	if cleanPath == "" {
+		return ""
+	}
+
+	return `"` + filepath.ToSlash(filepath.Clean(cleanPath)) + `"`
+}
+
 // NginxServerBlock 表示一个nginx server块的信息
 type NginxServerBlock struct {
 	ServerNames []string `json:"serverNames"`
@@ -392,6 +473,7 @@ func (s *NginxService) DumpConfig() (string, error) {
 func (s *NginxService) ParseServerBlocks(nginxTOutput string) []NginxServerBlock {
 	var blocks []NginxServerBlock
 	currentFile := ""
+	backupBaseDir := s.getBackupBaseDir()
 
 	// nginx -T 输出格式: "# configuration file /path/to/file:"
 	configFilePattern := regexp.MustCompile(`^#\s*configuration\s+file\s+(.+?):\s*$`)
@@ -408,8 +490,8 @@ func (s *NginxService) ParseServerBlocks(nginxTOutput string) []NginxServerBlock
 			currentFile = strings.TrimSpace(matches[1])
 			continue
 		}
-		// 忽略 /vk-ssl/ 目录下的配置文件（备份文件）
-		if strings.Contains(currentFile, "/vk-ssl/") {
+		// 忽略备份目录下的配置文件，避免把历史备份也扫描进来
+		if isPathWithinDir(currentFile, backupBaseDir) {
 			continue
 		}
 		fullLines = append(fullLines, struct {
@@ -520,13 +602,13 @@ func extractServerBlock(lines []struct {
 
 		if strings.HasPrefix(trimmed, "ssl_certificate ") && !strings.HasPrefix(trimmed, "ssl_certificate_key") {
 			val := strings.TrimSuffix(strings.TrimPrefix(trimmed, "ssl_certificate "), ";")
-			block.SSLCertPath = strings.TrimSpace(val)
+			block.SSLCertPath = trimOptionalQuotes(val)
 			block.HasSSL = true
 		}
 
 		if strings.HasPrefix(trimmed, "ssl_certificate_key ") {
 			val := strings.TrimSuffix(strings.TrimPrefix(trimmed, "ssl_certificate_key "), ";")
-			block.SSLKeyPath = strings.TrimSpace(val)
+			block.SSLKeyPath = trimOptionalQuotes(val)
 		}
 
 		if trimmed == "ssl on;" {
@@ -692,6 +774,7 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 	modifiedFiles := []string{}
 	backups := make(map[string]string)        // original path -> backup path
 	origPerms := make(map[string]os.FileMode) // 保存原始文件权限
+	backupBaseDir := s.getBackupBaseDir()
 
 	for configFile, srvBlocks := range fileGroups {
 		util.LogInfo("[SSL部署] 处理配置文件: %s", configFile)
@@ -721,7 +804,7 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 			}
 		}
 
-		// 创建备份，保留原始文件权限，备份到 /vk-ssl/nginx-config-backup/ 目录（带时间戳）
+		// 创建备份，保留原始文件权限，备份到程序运行目录下的 nginx-config-backup/ 目录（带时间戳）
 		timestamp := time.Now().Format("20060102_150405")
 		backupDir := filepath.Join(backupBaseDir, timestamp)
 		if err := os.MkdirAll(backupDir, 0755); err != nil {
@@ -733,8 +816,8 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 				Error:   err.Error(),
 			}
 		}
-		// 用安全文件名：把路径中的 / 替换为 _
-		safeFileName := strings.ReplaceAll(strings.TrimPrefix(configFile, "/"), "/", "_") + ".bak"
+		// 用跨平台安全文件名，避免 Windows 盘符和分隔符进入文件名
+		safeFileName := sanitizeBackupFileName(configFile)
 		backupPath := filepath.Join(backupDir, safeFileName)
 		if err := os.WriteFile(backupPath, content, origPerm); err != nil {
 			s.restoreBackups(backups, origPerms)
@@ -839,6 +922,7 @@ func (s *NginxService) restoreBackups(backups map[string]string, origPerms map[s
 // saveDeployRecord 保存部署记录到JSON文件
 func (s *NginxService) saveDeployRecord(certFilePath string, modifiedFiles []string, backups map[string]string, success bool, message string) {
 	timestamp := time.Now().Format("20060102_150405")
+	backupBaseDir := s.getBackupBaseDir()
 	record := DeployRecord{
 		ID:            timestamp,
 		Time:          time.Now().Format("2006-01-02 15:04:05"),
@@ -874,6 +958,7 @@ func (s *NginxService) saveDeployRecord(certFilePath string, modifiedFiles []str
 
 // ListDeployRecords 获取所有部署记录
 func (s *NginxService) ListDeployRecords() []DeployRecord {
+	backupBaseDir := s.getBackupBaseDir()
 	recordPath := filepath.Join(backupBaseDir, "records.json")
 	data, err := os.ReadFile(recordPath)
 	if err != nil {
@@ -983,6 +1068,7 @@ func (s *NginxService) RestoreDeployRecord(recordID string) *NginxResult {
 
 // DeleteDeployRecord 删除指定部署记录及其备份文件
 func (s *NginxService) DeleteDeployRecord(recordID string) *NginxResult {
+	backupBaseDir := s.getBackupBaseDir()
 	recordPath := filepath.Join(backupBaseDir, "records.json")
 	data, err := os.ReadFile(recordPath)
 	if err != nil {
@@ -1117,6 +1203,9 @@ func serverBlockContainsNames(lines []string, targetNames []string) bool {
 }
 
 func applySSLToServerBlock(lines []string, certPath, keyPath, certDir string, caps nginxCapabilities) []string {
+	certPath = formatNginxPath(certPath)
+	keyPath = formatNginxPath(keyPath)
+
 	// Detect indent from server block content
 	indent := "    "
 	for _, line := range lines {
@@ -1584,7 +1673,7 @@ func extractDirectiveValue(line, directive string) string {
 	val := strings.TrimPrefix(line, directive)
 	val = strings.TrimSpace(val)
 	val = strings.TrimSuffix(val, ";")
-	val = strings.TrimSpace(val)
+	val = trimOptionalQuotes(val)
 	return val
 }
 
