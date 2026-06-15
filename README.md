@@ -19,7 +19,7 @@ SSL 证书自动部署工具 - Go 语言版本
 ### Linux 一键安装（推荐）
 
 ```bash
-curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh | bash
+curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh | sudo bash
 ```
 
 脚本会自动完成以下操作：
