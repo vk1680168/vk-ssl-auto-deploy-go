@@ -3,6 +3,8 @@ package service
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -402,14 +404,25 @@ func formatNginxPath(filePath string) string {
 
 // NginxServerBlock 表示一个nginx server块的信息
 type NginxServerBlock struct {
-	ServerNames []string `json:"serverNames"`
-	ConfigFile  string   `json:"configFile"`
-	Listen      []string `json:"listen"`
-	HasSSL      bool     `json:"hasSSL"`
-	SSLCertPath string   `json:"sslCertPath,omitempty"`
-	SSLKeyPath  string   `json:"sslKeyPath,omitempty"`
-	AutoRenew   bool     `json:"autoRenew"`
-	Writable    bool     `json:"writable"`
+	ServerNames       []string `json:"serverNames"`
+	ConfigFile        string   `json:"configFile"`
+	Listen            []string `json:"listen"`
+	HasSSL            bool     `json:"hasSSL"`
+	SSLCertPath       string   `json:"sslCertPath,omitempty"`
+	SSLKeyPath        string   `json:"sslKeyPath,omitempty"`
+	AutoRenew         bool     `json:"autoRenew"`
+	Writable          bool     `json:"writable"`
+	ServerIndex       int      `json:"serverIndex"`
+	StartLine         int      `json:"startLine"`
+	EndLine           int      `json:"endLine"`
+	BlockHash         string   `json:"blockHash"`
+	RedirectOnly      bool     `json:"redirectOnly"`
+	RecommendedDeploy bool     `json:"recommendedDeploy"`
+}
+
+type parsedServerBlock struct {
+	block NginxServerBlock
+	lines []string
 }
 
 // MarkAutoRenew 标记使用了指定证书目录下证书的server块，同时检测配置文件可写性
@@ -480,9 +493,11 @@ func (s *NginxService) ParseServerBlocks(nginxTOutput string) []NginxServerBlock
 
 	scanner := bufio.NewScanner(strings.NewReader(nginxTOutput))
 	var fullLines []struct {
-		line string
-		file string
+		line   string
+		file   string
+		lineNo int
 	}
+	fileLineNos := make(map[string]int)
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -494,24 +509,57 @@ func (s *NginxService) ParseServerBlocks(nginxTOutput string) []NginxServerBlock
 		if isPathWithinDir(currentFile, backupBaseDir) {
 			continue
 		}
+		fileLineNos[currentFile]++
 		fullLines = append(fullLines, struct {
-			line string
-			file string
-		}{line, currentFile})
+			line   string
+			file   string
+			lineNo int
+		}{line: line, file: currentFile, lineNo: fileLineNos[currentFile]})
 	}
 
-	for i := 0; i < len(fullLines); i++ {
-		trimmed := strings.TrimSpace(fullLines[i].line)
+	fileIndexes := make(map[string]int)
+	for _, parsed := range parseServerBlocksFromEntries(fullLines, fileIndexes) {
+		if len(parsed.block.ServerNames) > 0 {
+			blocks = append(blocks, parsed.block)
+		}
+	}
 
-		// 检测 server 块起始：支持 "server {" 同行、"server\n{" 分行（宝塔风格）
+	return blocks
+}
+
+func parseServerBlocksFromContent(content, configFile string) []parsedServerBlock {
+	lines := strings.Split(content, "\n")
+	entries := make([]struct {
+		line   string
+		file   string
+		lineNo int
+	}, 0, len(lines))
+	for i, line := range lines {
+		entries = append(entries, struct {
+			line   string
+			file   string
+			lineNo int
+		}{line: line, file: configFile, lineNo: i + 1})
+	}
+	return parseServerBlocksFromEntries(entries, map[string]int{configFile: 0})
+}
+
+func parseServerBlocksFromEntries(entries []struct {
+	line   string
+	file   string
+	lineNo int
+}, fileIndexes map[string]int) []parsedServerBlock {
+	var blocks []parsedServerBlock
+
+	for i := 0; i < len(entries); i++ {
+		trimmed := strings.TrimSpace(entries[i].line)
+
 		serverStart := -1
-
 		if isServerBlockStartSameLine(trimmed) {
 			serverStart = i
 		} else if trimmed == "server" {
-			// 宝塔风格: server 和 { 分两行
-			for k := i + 1; k < len(fullLines); k++ {
-				nextTrimmed := strings.TrimSpace(fullLines[k].line)
+			for k := i + 1; k < len(entries); k++ {
+				nextTrimmed := strings.TrimSpace(entries[k].line)
 				if nextTrimmed == "" {
 					continue
 				}
@@ -527,28 +575,53 @@ func (s *NginxService) ParseServerBlocks(nginxTOutput string) []NginxServerBlock
 		}
 
 		braceDepth := 0
-		serverFile := fullLines[serverStart].file
-		foundEnd := false
-
-		for j := serverStart; j < len(fullLines); j++ {
-			ln := fullLines[j].line
-			braceDepth += strings.Count(ln, "{") - strings.Count(ln, "}")
+		serverEnd := -1
+		for j := serverStart; j < len(entries); j++ {
+			braceDepth += strings.Count(entries[j].line, "{") - strings.Count(entries[j].line, "}")
 			if braceDepth <= 0 && j > serverStart {
-				block := extractServerBlock(fullLines[serverStart:j+1], serverFile)
-				if block != nil && len(block.ServerNames) > 0 {
-					blocks = append(blocks, *block)
-				}
-				i = j
-				foundEnd = true
+				serverEnd = j
 				break
 			}
 		}
-		if !foundEnd {
+		if serverEnd < 0 {
 			break
 		}
+
+		configFile := entries[serverStart].file
+		serverIndex := fileIndexes[configFile]
+		fileIndexes[configFile] = serverIndex + 1
+
+		blockEntries := entries[serverStart : serverEnd+1]
+		blockLines := make([]string, 0, len(blockEntries))
+		for _, entry := range blockEntries {
+			blockLines = append(blockLines, entry.line)
+		}
+
+		block := extractServerBlock(blockEntries, configFile)
+		if block != nil {
+			block.ServerIndex = serverIndex
+			// StartLine/EndLine are real file line numbers (1-based). Convert
+			// them to slice indexes only at the writeback boundary.
+			block.StartLine = entries[serverStart].lineNo
+			block.EndLine = entries[serverEnd].lineNo
+			block.BlockHash = hashServerBlockLines(blockLines)
+			block.RedirectOnly = isRedirectOnlyServerBlock(blockLines)
+			block.RecommendedDeploy = !block.RedirectOnly
+			blocks = append(blocks, parsedServerBlock{
+				block: *block,
+				lines: blockLines,
+			})
+		}
+
+		i = serverEnd
 	}
 
 	return blocks
+}
+
+func hashServerBlockLines(lines []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	return hex.EncodeToString(sum[:])
 }
 
 // isServerBlockStartSameLine 检查同一行内的 server { 格式
@@ -561,8 +634,9 @@ func isServerBlockStartSameLine(trimmed string) bool {
 }
 
 func extractServerBlock(lines []struct {
-	line string
-	file string
+	line   string
+	file   string
+	lineNo int
 }, configFile string) *NginxServerBlock {
 	block := &NginxServerBlock{
 		ConfigFile: configFile,
@@ -617,6 +691,62 @@ func extractServerBlock(lines []struct {
 	}
 
 	return block
+}
+
+func isRedirectOnlyServerBlock(lines []string) bool {
+	hasHTTPSRedirect := false
+	hasContentHandler := false
+	depth := 0
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		lineDepth := depth
+		depth += strings.Count(line, "{") - strings.Count(line, "}")
+		if lineDepth != 1 || trimmed == "" || trimmed == "}" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+
+		switch {
+		case strings.HasPrefix(trimmed, "return "):
+			if isHTTPSRedirectReturn(trimmed) {
+				hasHTTPSRedirect = true
+			} else {
+				hasContentHandler = true
+			}
+		case strings.HasPrefix(trimmed, "rewrite "):
+			if strings.Contains(strings.ToLower(trimmed), "https://") && strings.Contains(strings.ToLower(trimmed), "permanent") {
+				hasHTTPSRedirect = true
+			} else {
+				hasContentHandler = true
+			}
+		case strings.HasPrefix(trimmed, "listen "),
+			strings.HasPrefix(trimmed, "server_name "),
+			strings.HasPrefix(trimmed, "ssl_certificate "),
+			strings.HasPrefix(trimmed, "ssl_certificate_key "),
+			strings.HasPrefix(trimmed, "ssl_"),
+			strings.HasPrefix(trimmed, "http2 "),
+			strings.HasPrefix(trimmed, "http3 "),
+			strings.HasPrefix(trimmed, "add_header "),
+			strings.HasPrefix(trimmed, "error_log "),
+			strings.HasPrefix(trimmed, "access_log "):
+			continue
+		default:
+			hasContentHandler = true
+		}
+	}
+
+	return hasHTTPSRedirect && !hasContentHandler
+}
+
+func isHTTPSRedirectReturn(line string) bool {
+	fields := strings.Fields(strings.TrimSuffix(line, ";"))
+	if len(fields) < 3 || fields[0] != "return" {
+		return false
+	}
+	if fields[1] != "301" && fields[1] != "302" && fields[1] != "308" {
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(fields[2]), "https://")
 }
 
 // MatchCertDomains 将证书域名与nginx server块进行匹配
@@ -831,9 +961,14 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 		backups[configFile] = backupPath
 		util.LogInfo("[SSL部署] 已备份: %s -> %s", configFile, backupPath)
 
-		newContent := string(content)
-		for _, srv := range srvBlocks {
-			newContent = updateServerBlockSSL(newContent, srv.ServerNames, certFilePath, keyFilePath, certDir, caps)
+		newContent, err := updateSelectedServerBlocksSSL(string(content), configFile, srvBlocks, certFilePath, keyFilePath, certDir, caps)
+		if err != nil {
+			s.restoreBackups(backups, origPerms)
+			return &NginxResult{
+				Code:    NginxCodeError,
+				Success: false,
+				Message: err.Error(),
+			}
 		}
 
 		// 写入修改后的配置，保留原始文件权限
@@ -1128,78 +1263,99 @@ func (s *NginxService) DeleteDeployRecord(recordID string) *NginxResult {
 	}
 }
 
-// updateServerBlockSSL 在配置文件内容中找到匹配的server块并更新SSL指令
-func updateServerBlockSSL(content string, serverNames []string, certPath, keyPath, certDir string, caps nginxCapabilities) string {
+func updateSelectedServerBlocksSSL(content, configFile string, servers []NginxServerBlock, certPath, keyPath, certDir string, caps nginxCapabilities) (string, error) {
 	lines := strings.Split(content, "\n")
-	result := make([]string, 0, len(lines))
+	parsedBlocks := parseServerBlocksFromContent(content, configFile)
+	selected := make(map[int]NginxServerBlock, len(servers))
 
-	i := 0
-	for i < len(lines) {
-		trimmed := strings.TrimSpace(lines[i])
-
-		// 检测 server 块起始（同行或分行格式）
-		serverStart := -1
-		if isServerBlockStartSameLine(trimmed) {
-			serverStart = i
-		} else if trimmed == "server" {
-			for k := i + 1; k < len(lines); k++ {
-				nextTrimmed := strings.TrimSpace(lines[k])
-				if nextTrimmed == "" {
-					continue
-				}
-				if strings.HasPrefix(nextTrimmed, "{") {
-					serverStart = i
-				}
-				break
-			}
-		}
-
-		if serverStart < 0 {
-			result = append(result, lines[i])
-			i++
+	for _, srv := range servers {
+		if srv.ConfigFile != configFile {
 			continue
 		}
-
-		braceDepth := 0
-		serverEnd := serverStart
-
-		for j := serverStart; j < len(lines); j++ {
-			braceDepth += strings.Count(lines[j], "{") - strings.Count(lines[j], "}")
-			if braceDepth <= 0 && j > serverStart {
-				serverEnd = j
-				break
-			}
+		if srv.BlockHash == "" || srv.StartLine <= 0 || srv.EndLine <= 0 {
+			return "", fmt.Errorf("Nginx配置块定位信息缺失，请重新扫描后再部署: %s", strings.Join(srv.ServerNames, ", "))
 		}
-
-		serverLines := lines[serverStart : serverEnd+1]
-
-		if serverBlockContainsNames(serverLines, serverNames) {
-			serverLines = applySSLToServerBlock(serverLines, certPath, keyPath, certDir, caps)
+		if _, exists := selected[srv.ServerIndex]; exists {
+			return "", fmt.Errorf("重复选择了同一个Nginx server块: %s #%d", configFile, srv.ServerIndex)
 		}
-
-		result = append(result, serverLines...)
-		i = serverEnd + 1
+		selected[srv.ServerIndex] = srv
 	}
 
-	return strings.Join(result, "\n")
+	for _, srv := range selected {
+		found := false
+		for _, parsed := range parsedBlocks {
+			if parsed.block.ServerIndex != srv.ServerIndex {
+				continue
+			}
+			found = true
+			if !serverBlockIdentityMatches(parsed.block, srv) {
+				return "", fmt.Errorf("Nginx配置已变化，请重新扫描后再部署: %s", strings.Join(srv.ServerNames, ", "))
+			}
+			break
+		}
+		if !found {
+			return "", fmt.Errorf("未找到选中的Nginx server块，请重新扫描后再部署: %s", strings.Join(srv.ServerNames, ", "))
+		}
+	}
+
+	result := make([]string, 0, len(lines)+len(selected)*16)
+	cursor := 0
+	for _, parsed := range parsedBlocks {
+		// StartLine/EndLine are exposed as 1-based file line numbers; slices are 0-based.
+		start := parsed.block.StartLine - 1
+		end := parsed.block.EndLine - 1
+		if start < cursor || start < 0 || end >= len(lines) || end < start {
+			return "", fmt.Errorf("Nginx配置块行号异常，请重新扫描后再部署: %s", configFile)
+		}
+
+		result = append(result, lines[cursor:start]...)
+		blockLines := lines[start : end+1]
+		if _, ok := selected[parsed.block.ServerIndex]; ok {
+			blockLines = applySSLToServerBlock(blockLines, certPath, keyPath, certDir, caps)
+		}
+		result = append(result, blockLines...)
+		cursor = end + 1
+	}
+	result = append(result, lines[cursor:]...)
+
+	return strings.Join(result, "\n"), nil
 }
 
-func serverBlockContainsNames(lines []string, targetNames []string) bool {
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "server_name ") {
-			nameStr := strings.TrimSuffix(strings.TrimPrefix(trimmed, "server_name "), ";")
-			names := strings.Fields(strings.TrimSpace(nameStr))
-			for _, name := range names {
-				for _, target := range targetNames {
-					if strings.EqualFold(name, target) {
-						return true
-					}
-				}
-			}
+func serverBlockIdentityMatches(current, selected NginxServerBlock) bool {
+	if current.BlockHash != selected.BlockHash {
+		return false
+	}
+	if current.StartLine != selected.StartLine || current.EndLine != selected.EndLine {
+		return false
+	}
+	if !stringSlicesEqualFold(current.ServerNames, selected.ServerNames) {
+		return false
+	}
+	return stringSlicesEqual(current.Listen, selected.Listen)
+}
+
+func stringSlicesEqualFold(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !strings.EqualFold(a[i], b[i]) {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func applySSLToServerBlock(lines []string, certPath, keyPath, certDir string, caps nginxCapabilities) []string {
