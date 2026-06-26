@@ -953,6 +953,12 @@
         flex: 3;
       }
 
+      .deploy-options {
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        margin-top: 16px;
+        padding-top: 12px;
+      }
+
       .deploy-loading {
         text-align: center;
         padding: 40px 20px;
@@ -2468,6 +2474,16 @@
 
         html += '</div>';
 
+        html += '<div class="deploy-options">';
+        html += '<div class="switch-group">';
+        html += '<span class="switch-label">同步到宝塔证书目录</span>';
+        html += '<label class="switch">';
+        html += '<input type="checkbox" id="baotaMappingSwitch">';
+        html += '<span class="switch-slider"></span>';
+        html += '</label>';
+        html += '</div>';
+        html += '</div>';
+
         html += '<div class="deploy-footer">';
         html += '<button class="btn-secondary" onclick="closeDeployModal()">取消</button>';
         html += '<button id="deployConfirmBtn" onclick="executeDeployToNginx()">部署并自动续期</button>';
@@ -2569,7 +2585,14 @@
           return;
         }
 
-        const confirmed = await showConfirm('确认部署', '即将把SSL证书部署到 ' + servers.length + ' 个站点，原配置文件将自动备份。确定继续吗？');
+        const baotaMapping = !!document.getElementById('baotaMappingSwitch')?.checked;
+        let confirmMessage = '即将把SSL证书部署到 ' + servers.length + ' 个站点，原配置文件将自动备份。';
+        if (baotaMapping) {
+          confirmMessage += '\n\n同时会为可识别的宝塔站点同步证书文件映射。';
+        }
+        confirmMessage += '\n\n确定继续吗？';
+
+        const confirmed = await showConfirm('确认部署', confirmMessage);
         if (!confirmed) return;
 
         const btn = document.getElementById('deployConfirmBtn');
@@ -2587,6 +2610,7 @@
             body: JSON.stringify({
               fileName: currentDeployFileName,
               servers: servers,
+              baotaMapping: baotaMapping,
             }),
           });
 

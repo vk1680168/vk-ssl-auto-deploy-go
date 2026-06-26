@@ -94,8 +94,9 @@ func (s *Server) ScanNginxServers(c *gin.Context) {
 // DeploySSLToNginx 将SSL证书部署到选定的nginx server块
 func (s *Server) DeploySSLToNginx(c *gin.Context) {
 	var req struct {
-		FileName string                     `json:"fileName"`
-		Servers  []service.NginxServerBlock `json:"servers"`
+		FileName     string                     `json:"fileName"`
+		Servers      []service.NginxServerBlock `json:"servers"`
+		BaotaMapping bool                       `json:"baotaMapping"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -143,7 +144,7 @@ func (s *Server) DeploySSLToNginx(c *gin.Context) {
 	util.LogInfo("[SSL部署] 开始部署证书 %s 到 %d 个站点", req.FileName, len(req.Servers))
 
 	nginxService := s.certService.GetNginxService()
-	result := nginxService.DeploySSLToServers(certFilePath, keyFilePath, req.Servers, certDir)
+	result := nginxService.DeploySSLToServers(certFilePath, keyFilePath, req.Servers, certDir, req.BaotaMapping)
 
 	if result.Success {
 		c.JSON(http.StatusOK, gin.H{

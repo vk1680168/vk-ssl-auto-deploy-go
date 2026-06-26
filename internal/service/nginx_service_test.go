@@ -1,6 +1,9 @@
 package service
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -20,6 +23,8 @@ server {
 
     ssl_certificate    "/vk-cert/dfexpress.cn-2.pem";
     ssl_certificate_key    "/vk-cert/dfexpress.cn-2.key";
+
+    root /www/wwwroot/api.vip2003.cn;
 
     location / {
         proxy_pass http://127.0.0.1:8000;
@@ -116,6 +121,30 @@ func TestRedirectOnlyBlocksAreNotRecommendedByDefault(t *testing.T) {
 	}
 }
 
+func TestParseServerBlockRootPathAndBaotaSiteName(t *testing.T) {
+	blocks := parseServerBlocksFromContent(duplicateServerConfig, "/etc/nginx/conf.d/site.conf")
+	if got := blocks[1].block.RootPath; got != "/www/wwwroot/api.vip2003.cn" {
+		t.Fatalf("expected root path to be parsed, got %q", got)
+	}
+	if got := baotaSiteNameFromRoot(blocks[1].block.RootPath); got != "api.vip2003.cn" {
+		t.Fatalf("expected baota site name api.vip2003.cn, got %q", got)
+	}
+}
+
+func TestBaotaSiteNameFromRootSkipsUnsupportedRoots(t *testing.T) {
+	cases := []string{
+		"",
+		"/var/www/example.com",
+		"/www/wwwroot/",
+		"/www/wwwroot",
+	}
+	for _, root := range cases {
+		if got := baotaSiteNameFromRoot(root); got != "" {
+			t.Fatalf("expected root %q to be skipped, got %q", root, got)
+		}
+	}
+}
+
 func TestManualRedirectOnlySelectionOnlyModifiesThatBlock(t *testing.T) {
 	blocks := parseServerBlocksFromContent(duplicateServerConfig, "/etc/nginx/conf.d/site.conf")
 	selected := blocks[0].block
@@ -161,5 +190,111 @@ func TestUpdateSelectedServerBlocksSSLRejectsStaleHash(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "重新扫描") {
 		t.Fatalf("expected rescan hint, got %q", err.Error())
+	}
+}
+
+func TestBaotaMappingCreatesSymlinksWithoutChangingConfigPaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows requires elevated privileges to create symlinks")
+	}
+
+	tempDir := t.TempDir()
+	certPath := filepath.Join(tempDir, "api.vip2003.cn.pem")
+	keyPath := filepath.Join(tempDir, "api.vip2003.cn.key")
+	if err := os.WriteFile(certPath, []byte("cert"), 0644); err != nil {
+		t.Fatalf("write cert: %v", err)
+	}
+	if err := os.WriteFile(keyPath, []byte("key"), 0600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+
+	blocks := parseServerBlocksFromContent(duplicateServerConfig, "/etc/nginx/conf.d/site.conf")
+	selected := blocks[1].block
+	updated, err := updateSelectedServerBlocksSSL(
+		duplicateServerConfig,
+		"/etc/nginx/conf.d/site.conf",
+		[]NginxServerBlock{selected},
+		certPath,
+		keyPath,
+		tempDir,
+		nginxCapabilities{},
+	)
+	if err != nil {
+		t.Fatalf("updateSelectedServerBlocksSSL returned error: %v", err)
+	}
+	if strings.Contains(updated, "/www/server/panel/vhost/cert") {
+		t.Fatal("nginx config should keep original certificate paths, not baota paths")
+	}
+	if !strings.Contains(updated, filepath.ToSlash(certPath)) {
+		t.Fatal("nginx config should contain original cert path")
+	}
+
+	baotaBaseDir := filepath.Join(tempDir, "baota-cert")
+	if _, err := syncBaotaCertMappingsToBase([]NginxServerBlock{selected}, certPath, keyPath, baotaBaseDir); err != nil {
+		t.Fatalf("syncBaotaCertMappingsToBase returned error: %v", err)
+	}
+
+	fullchainLink := filepath.Join(baotaBaseDir, "api.vip2003.cn", "fullchain.pem")
+	privkeyLink := filepath.Join(baotaBaseDir, "api.vip2003.cn", "privkey.pem")
+	if got, err := os.Readlink(fullchainLink); err != nil || filepath.Clean(got) != filepath.Clean(certPath) {
+		t.Fatalf("fullchain link target = %q, err = %v", got, err)
+	}
+	if got, err := os.Readlink(privkeyLink); err != nil || filepath.Clean(got) != filepath.Clean(keyPath) {
+		t.Fatalf("privkey link target = %q, err = %v", got, err)
+	}
+}
+
+func TestBaotaMappingSkipsServerWithoutBaotaRoot(t *testing.T) {
+	tempDir := t.TempDir()
+	if _, err := syncBaotaCertMappingsToBase(
+		[]NginxServerBlock{{ServerNames: []string{"example.com"}, RootPath: "/var/www/example.com"}},
+		filepath.Join(tempDir, "example.com.pem"),
+		filepath.Join(tempDir, "example.com.key"),
+		filepath.Join(tempDir, "baota-cert"),
+	); err != nil {
+		t.Fatalf("syncBaotaCertMappingsToBase should skip unsupported root without error: %v", err)
+	}
+}
+
+func TestBaotaMappingRollsBackCreatedLinksOnFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows requires elevated privileges to create symlinks")
+	}
+
+	tempDir := t.TempDir()
+	certPath := filepath.Join(tempDir, "cert.pem")
+	keyPath := filepath.Join(tempDir, "cert.key")
+	if err := os.WriteFile(certPath, []byte("cert"), 0644); err != nil {
+		t.Fatalf("write cert: %v", err)
+	}
+	if err := os.WriteFile(keyPath, []byte("key"), 0600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+
+	baotaBaseDir := filepath.Join(tempDir, "baota-cert")
+	badSiteDir := filepath.Join(baotaBaseDir, "bad.example.com")
+	if err := os.MkdirAll(filepath.Join(badSiteDir, "fullchain.pem"), 0755); err != nil {
+		t.Fatalf("create blocking directory: %v", err)
+	}
+
+	_, err := syncBaotaCertMappingsToBase(
+		[]NginxServerBlock{
+			{ServerNames: []string{"ok.example.com"}, RootPath: "/www/wwwroot/ok.example.com"},
+			{ServerNames: []string{"bad.example.com"}, RootPath: "/www/wwwroot/bad.example.com"},
+		},
+		certPath,
+		keyPath,
+		baotaBaseDir,
+	)
+	if err == nil {
+		t.Fatal("expected sync failure")
+	}
+
+	okSiteDir := filepath.Join(baotaBaseDir, "ok.example.com")
+	if _, err := os.Lstat(filepath.Join(okSiteDir, "fullchain.pem")); !os.IsNotExist(err) {
+		t.Fatalf("expected ok fullchain link to be rolled back, err = %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(okSiteDir, "privkey.pem")); !os.IsNotExist(err) {
+		t.Fatalf("expected ok privkey link to be rolled back, err = %v", err)
 	}
 }

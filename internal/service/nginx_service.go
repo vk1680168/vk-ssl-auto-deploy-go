@@ -33,9 +33,11 @@ func NewNginxService(cfg *config.Config) *NginxService {
 }
 
 const (
-	NginxCodeSuccess = 0 // 操作成功
-	NginxCodeSkipped = 1 // 跳过（未配置nginxDir）
-	NginxCodeError   = 2 // 操作失败
+	NginxCodeSuccess   = 0 // 操作成功
+	NginxCodeSkipped   = 1 // 跳过（未配置nginxDir）
+	NginxCodeError     = 2 // 操作失败
+	baotaWWWRootPrefix = "/www/wwwroot/"
+	baotaCertBaseDir   = "/www/server/panel/vhost/cert"
 )
 
 // DeployRecord 部署记录
@@ -407,6 +409,7 @@ type NginxServerBlock struct {
 	ServerNames       []string `json:"serverNames"`
 	ConfigFile        string   `json:"configFile"`
 	Listen            []string `json:"listen"`
+	RootPath          string   `json:"rootPath,omitempty"`
 	HasSSL            bool     `json:"hasSSL"`
 	SSLCertPath       string   `json:"sslCertPath,omitempty"`
 	SSLKeyPath        string   `json:"sslKeyPath,omitempty"`
@@ -674,6 +677,11 @@ func extractServerBlock(lines []struct {
 			}
 		}
 
+		if strings.HasPrefix(trimmed, "root ") {
+			val := strings.TrimSuffix(strings.TrimPrefix(trimmed, "root "), ";")
+			block.RootPath = trimOptionalQuotes(val)
+		}
+
 		if strings.HasPrefix(trimmed, "ssl_certificate ") && !strings.HasPrefix(trimmed, "ssl_certificate_key") {
 			val := strings.TrimSuffix(strings.TrimPrefix(trimmed, "ssl_certificate "), ";")
 			block.SSLCertPath = trimOptionalQuotes(val)
@@ -861,7 +869,7 @@ func formatPermissionError(err error, filePath string) string {
 }
 
 // DeploySSLToServers 将SSL证书部署到指定的nginx server块
-func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, servers []NginxServerBlock, certDir string) *NginxResult {
+func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, servers []NginxServerBlock, certDir string, baotaMapping bool) *NginxResult {
 	nginxDir := s.config.GetNginxDir()
 	if nginxDir == "" || strings.TrimSpace(nginxDir) == "" {
 		return &NginxResult{
@@ -985,12 +993,32 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 		modifiedFiles = append(modifiedFiles, configFile)
 	}
 
+	var rollbackBaotaMappings func() error
+	if baotaMapping {
+		var err error
+		rollbackBaotaMappings, err = syncBaotaCertMappings(servers, certFilePath, keyFilePath)
+		if err != nil {
+			s.restoreBackups(backups, origPerms)
+			return &NginxResult{
+				Code:    NginxCodeError,
+				Success: false,
+				Message: "同步宝塔证书目录失败",
+				Error:   err.Error(),
+			}
+		}
+	}
+
 	// 测试nginx配置
 	util.LogInfo("[SSL部署] 测试Nginx配置...")
 	testResult := s.testNginx(nginxDir)
 	if !testResult.Success {
 		util.LogError("[SSL部署] 配置测试失败，正在恢复备份...")
 		s.restoreBackups(backups, origPerms)
+		if rollbackBaotaMappings != nil {
+			if err := rollbackBaotaMappings(); err != nil {
+				util.LogError("[SSL部署] 回滚宝塔证书映射失败: %v", err)
+			}
+		}
 		return &NginxResult{
 			Code:    NginxCodeError,
 			Success: false,
@@ -1006,6 +1034,11 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 	if !reloadResult.Success {
 		util.LogError("[SSL部署] Nginx重载失败，正在恢复备份...")
 		s.restoreBackups(backups, origPerms)
+		if rollbackBaotaMappings != nil {
+			if err := rollbackBaotaMappings(); err != nil {
+				util.LogError("[SSL部署] 回滚宝塔证书映射失败: %v", err)
+			}
+		}
 		// 恢复后重载一次
 		s.Reload()
 
@@ -1033,6 +1066,177 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 		Message: fmt.Sprintf("SSL证书部署成功，已更新 %d 个配置文件", len(modifiedFiles)),
 		Output:  strings.Join(modifiedFiles, "\n"),
 	}
+}
+
+func syncBaotaCertMappings(servers []NginxServerBlock, certFilePath, keyFilePath string) (func() error, error) {
+	return syncBaotaCertMappingsToBase(servers, certFilePath, keyFilePath, baotaCertBaseDir)
+}
+
+func syncBaotaCertMappingsToBase(servers []NginxServerBlock, certFilePath, keyFilePath, baseDir string) (func() error, error) {
+	if baseDir == "" {
+		return nil, fmt.Errorf("宝塔证书目录为空")
+	}
+
+	seenSites := make(map[string]bool)
+	var rollbackSteps []func() error
+	for _, srv := range servers {
+		siteName := baotaSiteNameFromRoot(srv.RootPath)
+		if siteName == "" || seenSites[siteName] {
+			continue
+		}
+		seenSites[siteName] = true
+
+		certDir := filepath.Join(baseDir, siteName)
+		if err := os.MkdirAll(certDir, 0755); err != nil {
+			_ = rollbackBaotaMappingChanges(rollbackSteps)
+			return nil, fmt.Errorf("创建宝塔证书目录失败 %s: %w", certDir, err)
+		}
+
+		rollback, err := ensureSymlink(filepath.Join(certDir, "fullchain.pem"), certFilePath)
+		if err != nil {
+			_ = rollbackBaotaMappingChanges(rollbackSteps)
+			return nil, fmt.Errorf("同步宝塔证书文件失败 %s: %w", siteName, err)
+		}
+		if rollback != nil {
+			rollbackSteps = append(rollbackSteps, rollback)
+		}
+
+		rollback, err = ensureSymlink(filepath.Join(certDir, "privkey.pem"), keyFilePath)
+		if err != nil {
+			_ = rollbackBaotaMappingChanges(rollbackSteps)
+			return nil, fmt.Errorf("同步宝塔密钥文件失败 %s: %w", siteName, err)
+		}
+		if rollback != nil {
+			rollbackSteps = append(rollbackSteps, rollback)
+		}
+
+		util.LogInfo("[SSL部署] 已同步宝塔证书映射: %s", certDir)
+	}
+
+	return func() error {
+		return rollbackBaotaMappingChanges(rollbackSteps)
+	}, nil
+}
+
+func rollbackBaotaMappingChanges(rollbackSteps []func() error) error {
+	var errs []string
+	for i := len(rollbackSteps) - 1; i >= 0; i-- {
+		if rollbackSteps[i] == nil {
+			continue
+		}
+		if err := rollbackSteps[i](); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+func ensureSymlink(linkPath, targetPath string) (func() error, error) {
+	targetPath = filepath.Clean(targetPath)
+
+	info, err := os.Lstat(linkPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("检查已存在路径失败 %s: %w", linkPath, err)
+		}
+		if err := os.Symlink(targetPath, linkPath); err != nil {
+			return nil, err
+		}
+		return func() error {
+			return removeSymlinkIfTarget(linkPath, targetPath)
+		}, nil
+	}
+
+	if info.Mode()&os.ModeSymlink != 0 {
+		existingTarget, err := os.Readlink(linkPath)
+		if err != nil {
+			return nil, fmt.Errorf("读取现有符号链接失败 %s: %w", linkPath, err)
+		}
+		if filepath.Clean(existingTarget) == targetPath {
+			return nil, nil
+		}
+		if err := os.Remove(linkPath); err != nil {
+			return nil, fmt.Errorf("无法移除现有符号链接 %s: %w", linkPath, err)
+		}
+		if err := os.Symlink(targetPath, linkPath); err != nil {
+			_ = os.Symlink(existingTarget, linkPath)
+			return nil, err
+		}
+		return func() error {
+			if err := removeSymlinkIfTarget(linkPath, targetPath); err != nil {
+				return err
+			}
+			return os.Symlink(existingTarget, linkPath)
+		}, nil
+	}
+
+	if info.IsDir() {
+		return nil, fmt.Errorf("已存在目录，无法替换为符号链接: %s", linkPath)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("已存在非普通文件，无法替换为符号链接: %s", linkPath)
+	}
+
+	previousData, err := os.ReadFile(linkPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取已存在普通文件用于回滚失败 %s: %w", linkPath, err)
+	}
+	previousMode := info.Mode().Perm()
+	if err := os.Remove(linkPath); err != nil {
+		return nil, fmt.Errorf("无法移除已存在的非符号链接 %s: %w", linkPath, err)
+	}
+	if err := os.Symlink(targetPath, linkPath); err != nil {
+		_ = os.WriteFile(linkPath, previousData, previousMode)
+		return nil, err
+	}
+	return func() error {
+		if err := removeSymlinkIfTarget(linkPath, targetPath); err != nil {
+			return err
+		}
+		return os.WriteFile(linkPath, previousData, previousMode)
+	}, nil
+}
+
+func removeSymlinkIfTarget(linkPath, targetPath string) error {
+	existingTarget, err := os.Readlink(linkPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("无法读取待回滚的符号链接 %s: %w", linkPath, err)
+	}
+	if filepath.Clean(existingTarget) != filepath.Clean(targetPath) {
+		return fmt.Errorf("待回滚的符号链接目标已变化 %s: %s", linkPath, existingTarget)
+	}
+	return os.Remove(linkPath)
+}
+
+func baotaSiteNameFromRoot(rootPath string) string {
+	rootPath = strings.TrimSpace(filepath.ToSlash(trimOptionalQuotes(rootPath)))
+	if rootPath == "" {
+		return ""
+	}
+	if !strings.HasSuffix(baotaWWWRootPrefix, "/") {
+		return ""
+	}
+	if !strings.HasPrefix(rootPath, baotaWWWRootPrefix) {
+		return ""
+	}
+
+	rest := strings.TrimPrefix(rootPath, baotaWWWRootPrefix)
+	rest = strings.TrimLeft(rest, "/")
+	if rest == "" {
+		return ""
+	}
+
+	siteName := strings.Split(rest, "/")[0]
+	if siteName == "" || siteName == "." || siteName == ".." || strings.Contains(siteName, `\`) {
+		return ""
+	}
+	return siteName
 }
 
 func (s *NginxService) restoreBackups(backups map[string]string, origPerms map[string]os.FileMode) {
