@@ -395,6 +395,44 @@ func trimOptionalQuotes(value string) string {
 	return strings.TrimSpace(value)
 }
 
+func stripNginxLineComment(line string) string {
+	inSingleQuote := false
+	inDoubleQuote := false
+	escaped := false
+
+	for i, r := range line {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if r == '\\' {
+			escaped = true
+			continue
+		}
+		if r == '\'' && !inDoubleQuote {
+			inSingleQuote = !inSingleQuote
+			continue
+		}
+		if r == '"' && !inSingleQuote {
+			inDoubleQuote = !inDoubleQuote
+			continue
+		}
+		if r == '#' && !inSingleQuote && !inDoubleQuote {
+			return strings.TrimSpace(line[:i])
+		}
+	}
+
+	return strings.TrimSpace(line)
+}
+
+func nginxDirectiveValue(line, directive string) string {
+	line = stripNginxLineComment(line)
+	val := strings.TrimPrefix(line, directive)
+	val = strings.TrimSpace(val)
+	val = strings.TrimSuffix(val, ";")
+	return strings.TrimSpace(val)
+}
+
 func formatNginxPath(filePath string) string {
 	cleanPath := trimOptionalQuotes(filePath)
 	if cleanPath == "" {
@@ -658,8 +696,7 @@ func extractServerBlock(lines []struct {
 		}
 
 		if strings.HasPrefix(trimmed, "server_name ") {
-			names := strings.TrimSuffix(strings.TrimPrefix(trimmed, "server_name "), ";")
-			names = strings.TrimSpace(names)
+			names := nginxDirectiveValue(trimmed, "server_name")
 			for _, n := range strings.Fields(names) {
 				n = strings.TrimSpace(n)
 				if n != "" {
@@ -669,8 +706,7 @@ func extractServerBlock(lines []struct {
 		}
 
 		if strings.HasPrefix(trimmed, "listen ") {
-			listenVal := strings.TrimSuffix(strings.TrimPrefix(trimmed, "listen "), ";")
-			listenVal = strings.TrimSpace(listenVal)
+			listenVal := nginxDirectiveValue(trimmed, "listen")
 			block.Listen = append(block.Listen, listenVal)
 			if strings.Contains(listenVal, "ssl") {
 				block.HasSSL = true
@@ -678,18 +714,18 @@ func extractServerBlock(lines []struct {
 		}
 
 		if strings.HasPrefix(trimmed, "root ") {
-			val := strings.TrimSuffix(strings.TrimPrefix(trimmed, "root "), ";")
+			val := nginxDirectiveValue(trimmed, "root")
 			block.RootPath = trimOptionalQuotes(val)
 		}
 
 		if strings.HasPrefix(trimmed, "ssl_certificate ") && !strings.HasPrefix(trimmed, "ssl_certificate_key") {
-			val := strings.TrimSuffix(strings.TrimPrefix(trimmed, "ssl_certificate "), ";")
+			val := nginxDirectiveValue(trimmed, "ssl_certificate")
 			block.SSLCertPath = trimOptionalQuotes(val)
 			block.HasSSL = true
 		}
 
 		if strings.HasPrefix(trimmed, "ssl_certificate_key ") {
-			val := strings.TrimSuffix(strings.TrimPrefix(trimmed, "ssl_certificate_key "), ";")
+			val := nginxDirectiveValue(trimmed, "ssl_certificate_key")
 			block.SSLKeyPath = trimOptionalQuotes(val)
 		}
 
@@ -2030,9 +2066,7 @@ func insertBeforeClosingBrace(lines []string, newLines []string) []string {
 
 // extractDirectiveValue 提取 nginx 指令的值，如 "ssl_certificate /path/to/cert;" -> "/path/to/cert"
 func extractDirectiveValue(line, directive string) string {
-	val := strings.TrimPrefix(line, directive)
-	val = strings.TrimSpace(val)
-	val = strings.TrimSuffix(val, ";")
+	val := nginxDirectiveValue(line, directive)
 	val = trimOptionalQuotes(val)
 	return val
 }

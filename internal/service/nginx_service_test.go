@@ -131,6 +131,31 @@ func TestParseServerBlockRootPathAndBaotaSiteName(t *testing.T) {
 	}
 }
 
+func TestParseServerNameIgnoresInlineComment(t *testing.T) {
+	config := `server {
+    listen 80;
+    server_name fsq.pub *.fsq.pub *.guangyingwangluo.cn dev.vk520.cc  #域名空格多域名用空格分隔
+    root /www/wwwroot/fsq.pub;
+}`
+
+	parsed := parseServerBlocksFromContent(config, "/etc/nginx/conf.d/fsq.pub.conf")
+	if len(parsed) != 1 {
+		t.Fatalf("expected 1 server block, got %d", len(parsed))
+	}
+
+	block := parsed[0].block
+	want := []string{"fsq.pub", "*.fsq.pub", "*.guangyingwangluo.cn", "dev.vk520.cc"}
+	if !stringSlicesEqual(block.ServerNames, want) {
+		t.Fatalf("server names = %#v, want %#v", block.ServerNames, want)
+	}
+
+	service := &NginxService{}
+	result := service.MatchCertDomains([]NginxServerBlock{block}, []string{"*.fsq.pub"})
+	if len(result.Matched) != 1 {
+		t.Fatalf("expected commented server_name block to match cert domain, got %#v", result)
+	}
+}
+
 func TestBaotaSiteNameFromRootSkipsUnsupportedRoots(t *testing.T) {
 	cases := []string{
 		"",
