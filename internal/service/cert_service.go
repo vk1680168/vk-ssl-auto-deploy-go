@@ -15,10 +15,18 @@ import (
 	"vk-ssl-auto-deploy-go/internal/util"
 )
 
+const remoteCertListPageSize = 10000
+
+type certAPIClient interface {
+	GetCertList(pageIndex, pageSize int) (*client.CertListResponse, error)
+	GetAllCertList(pageIndex, pageSize int) (*client.CertListResponse, error)
+	DownloadCerts(certIDs []string) (*client.CertDownloadResponse, error)
+}
+
 // CertService 证书服务
 type CertService struct {
 	config       *config.Config
-	apiClient    *client.WuyouAPIClient
+	apiClient    certAPIClient
 	nginxService *NginxService
 
 	isRunning bool
@@ -77,14 +85,55 @@ type CertDeployInfo struct {
 
 // LocalCertInfo 本地证书信息
 type LocalCertInfo struct {
-	FileName      string    `json:"fileName"`
-	Domain        string    `json:"domain"`
-	Domains       []string  `json:"domains"`
-	Issuer        string    `json:"issuer"`
-	NotBefore     time.Time `json:"notBefore"`
-	NotAfter      time.Time `json:"notAfter"`
-	RemainingDays int       `json:"remainingDays"`
-	Status        string    `json:"status"`
+	FileName              string    `json:"fileName"`
+	Domain                string    `json:"domain"`
+	Domains               []string  `json:"domains"`
+	Issuer                string    `json:"issuer"`
+	NotBefore             time.Time `json:"notBefore"`
+	NotAfter              time.Time `json:"notAfter"`
+	RemainingDays         int       `json:"remainingDays"`
+	Status                string    `json:"status"`
+	AutoRenewalExpireTime int64     `json:"auto_renewal_expire_time,omitempty"`
+}
+
+// GetAutoRenewalExpireTimes 获取远端证书对应的自动续期截止时间。
+// 返回值以本地证书文件名为键，便于与本地证书列表关联。
+func (s *CertService) GetAutoRenewalExpireTimes() (map[string]int64, error) {
+	selected := make(map[string]client.CertItem)
+	received := 0
+
+	for pageIndex := 1; ; pageIndex++ {
+		resp, err := s.apiClient.GetAllCertList(pageIndex, remoteCertListPageSize)
+		if err != nil {
+			return nil, err
+		}
+		if resp.Code != 0 {
+			return nil, fmt.Errorf("获取证书列表失败: %s", resp.Msg)
+		}
+
+		selectLatestRemoteCerts(selected, resp.Data.Rows)
+		received += len(resp.Data.Rows)
+		if len(resp.Data.Rows) == 0 || received >= resp.Data.Total {
+			break
+		}
+	}
+
+	expireTimes := make(map[string]int64, len(selected))
+	for fileName, cert := range selected {
+		expireTimes[fileName] = cert.AutoRenewalExpireTime
+	}
+	return expireTimes, nil
+}
+
+// selectLatestRemoteCerts 为同一本地文件名保留远端过期时间最晚的证书记录。
+func selectLatestRemoteCerts(selected map[string]client.CertItem, certs []client.CertItem) {
+	for _, cert := range certs {
+		fileName := GenerateFileName(cert.Domains)
+		current, exists := selected[fileName]
+		if !exists || cert.ExpireTime > current.ExpireTime {
+			selected[fileName] = cert
+		}
+	}
 }
 
 // IsRunning 检查任务是否正在运行

@@ -14,17 +14,14 @@ import (
 	"vk-ssl-auto-deploy-go/internal/util"
 )
 
-const (
-	// BaseURL 无忧SSL API基础URL
-	BaseURL = "https://openapi-ssl.vk168.top/http"
-	// APICallDelay QPS限制：每次API调用后等待时间
-	APICallDelay = time.Second
-)
+// BaseURL 无忧SSL API基础URL
+const BaseURL = "https://openapi-ssl.vk168.top/http"
 
 // WuyouAPIClient 无忧SSL API客户端
 type WuyouAPIClient struct {
 	config     *config.Config
 	httpClient *http.Client
+	baseURL    string
 }
 
 // NewWuyouAPIClient 创建新的API客户端
@@ -34,6 +31,7 @@ func NewWuyouAPIClient(cfg *config.Config) *WuyouAPIClient {
 		httpClient: &http.Client{
 			Timeout: 60 * time.Second,
 		},
+		baseURL: BaseURL,
 	}
 }
 
@@ -58,8 +56,10 @@ type CertListResponse struct {
 
 // CertItem 证书列表项
 type CertItem struct {
-	ID      string   `json:"_id"`
-	Domains []string `json:"domains"`
+	ID                    string   `json:"_id"`
+	Domains               []string `json:"domains"`
+	ExpireTime            int64    `json:"exp_time"`
+	AutoRenewalExpireTime int64    `json:"auto_renewal_expire_time"`
 }
 
 // CertDownloadRequest 批量下载证书请求
@@ -91,6 +91,15 @@ type DownloadCert struct {
 
 // GetCertList 获取证书列表
 func (c *WuyouAPIClient) GetCertList(pageIndex, pageSize int) (*CertListResponse, error) {
+	return c.getCertList(pageIndex, pageSize, true)
+}
+
+// GetAllCertList 获取未按配置域名过滤的证书列表
+func (c *WuyouAPIClient) GetAllCertList(pageIndex, pageSize int) (*CertListResponse, error) {
+	return c.getCertList(pageIndex, pageSize, false)
+}
+
+func (c *WuyouAPIClient) getCertList(pageIndex, pageSize int, filterConfiguredDomains bool) (*CertListResponse, error) {
 	util.LogInfo("[API调用] 获取证书列表 - 页码: %d, 每页: %d", pageIndex, pageSize)
 
 	req := CertListRequest{
@@ -100,10 +109,12 @@ func (c *WuyouAPIClient) GetCertList(pageIndex, pageSize int) (*CertListResponse
 		Key:       c.config.GetKey(),
 	}
 
-	// 添加domains过滤条件
-	domains := c.config.GetDomains()
-	if len(domains) > 0 {
-		req.Domains = strings.Join(domains, ",")
+	if filterConfiguredDomains {
+		// 证书更新任务只处理配置中指定的域名。
+		domains := c.config.GetDomains()
+		if len(domains) > 0 {
+			req.Domains = strings.Join(domains, ",")
+		}
 	}
 
 	body, err := json.Marshal(req)
@@ -111,7 +122,7 @@ func (c *WuyouAPIClient) GetCertList(pageIndex, pageSize int) (*CertListResponse
 		return nil, err
 	}
 
-	resp, err := c.httpClient.Post(BaseURL+"/api/listCert", "application/json", bytes.NewReader(body))
+	resp, err := c.httpClient.Post(c.baseURL+"/api/listCert", "application/json", bytes.NewReader(body))
 	if err != nil {
 		util.LogError("[API错误] 获取证书列表失败: %v", err)
 		return nil, err
@@ -133,9 +144,6 @@ func (c *WuyouAPIClient) GetCertList(pageIndex, pageSize int) (*CertListResponse
 	} else {
 		util.LogError("[API错误] 获取证书列表失败: %s", result.Msg)
 	}
-
-	// QPS限制：调用后等待
-	time.Sleep(APICallDelay)
 
 	return &result, nil
 }
@@ -163,7 +171,7 @@ func (c *WuyouAPIClient) DownloadCerts(certIDs []string) (*CertDownloadResponse,
 		return nil, err
 	}
 
-	resp, err := c.httpClient.Post(BaseURL+"/api/certDownload", "application/json", bytes.NewReader(body))
+	resp, err := c.httpClient.Post(c.baseURL+"/api/certDownload", "application/json", bytes.NewReader(body))
 	if err != nil {
 		util.LogError("[API错误] 批量下载证书失败: %v", err)
 		return nil, err
@@ -185,9 +193,6 @@ func (c *WuyouAPIClient) DownloadCerts(certIDs []string) (*CertDownloadResponse,
 	} else {
 		util.LogError("[API错误] 批量下载证书失败: %s", result.Msg)
 	}
-
-	// QPS限制：调用后等待
-	time.Sleep(APICallDelay)
 
 	return &result, nil
 }

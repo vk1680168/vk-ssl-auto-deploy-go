@@ -1345,6 +1345,7 @@
       let reconnectTimer = null;
       let scheduleInfoTimer = null;
       let allCerts = [];
+      let autoRenewalExpireTimeAvailable = false;
       let serverTimeOffset = 0;
       let nextExecutionTime = null;
       let isAuthenticated = false;
@@ -1975,6 +1976,7 @@
 
           if (result.code === 0) {
             allCerts = result.data || [];
+            autoRenewalExpireTimeAvailable = result.autoRenewalExpireTimeAvailable === true;
             renderCerts(allCerts);
             addLog('证书列表加载完成，共 ' + allCerts.length + ' 个证书', 'success');
           } else {
@@ -2004,6 +2006,7 @@
         html += '<th>域名</th>';
         html += '<th>过期时间</th>';
         html += '<th>剩余天数</th>';
+        html += '<th>自动续期截止时间</th>';
         html += '<th>状态</th>';
         html += '<th style="width: 160px;">操作</th>';
         html += '</tr></thead><tbody>';
@@ -2016,6 +2019,7 @@
           html += '<td>' + escapeHtml(cert.domain) + '</td>';
           html += '<td>' + formatDate(cert.notAfter) + '</td>';
           html += '<td>' + cert.remainingDays + ' 天</td>';
+          html += '<td>' + formatAutoRenewalExpireTime(cert.auto_renewal_expire_time) + '</td>';
           html += '<td><span class="status-badge ' + statusClass + '">' + statusText + '</span></td>';
           html += '<td>';
           html += '<button onclick="openDeployModal(\'' + escapeHtml(cert.fileName) + '\')" style="padding: 6px 12px; font-size: 0.85em; margin-right: 4px;">部署</button>';
@@ -2306,6 +2310,24 @@
           hour: '2-digit',
           minute: '2-digit',
         });
+      }
+
+      function formatAutoRenewalExpireTime(value) {
+        if (!autoRenewalExpireTimeAvailable) {
+          return '获取失败';
+        }
+
+        if (value === undefined || value === null || value === '' || Number(value) === 0) {
+          return '无限制';
+        }
+
+        const timestamp = Number(value);
+        if (!Number.isFinite(timestamp) || timestamp < 0) {
+          return '--';
+        }
+
+        // 兼容秒级和毫秒级 Unix 时间戳。
+        return formatDate(timestamp < 1e12 ? timestamp * 1000 : timestamp);
       }
 
       function showAlert(title, message, type) {

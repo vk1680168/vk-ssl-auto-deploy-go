@@ -26,11 +26,33 @@ func (s *Server) GetLocalCerts(c *gin.Context) {
 		return
 	}
 
+	autoRenewalExpireTimeAvailable := true
+	if len(certs) > 0 {
+		// 远端证书记录包含自动续期截止时间；获取失败时仍返回本地证书列表，
+		// 并通过可用状态通知页面不要将失败误报为“无限制”。
+		expireTimes, remoteErr := s.certService.GetAutoRenewalExpireTimes()
+		autoRenewalExpireTimeAvailable = enrichLocalCertsWithAutoRenewalExpireTimes(certs, expireTimes, remoteErr)
+		if remoteErr != nil {
+			util.LogWarning("[证书列表] 获取自动续期截止时间失败: %v", remoteErr)
+		}
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"code": 0,
-		"msg":  "success",
-		"data": certs,
+		"code":                           0,
+		"msg":                            "success",
+		"data":                           certs,
+		"autoRenewalExpireTimeAvailable": autoRenewalExpireTimeAvailable,
 	})
+}
+
+func enrichLocalCertsWithAutoRenewalExpireTimes(certs []service.LocalCertInfo, expireTimes map[string]int64, err error) bool {
+	if err != nil {
+		return false
+	}
+	for i := range certs {
+		certs[i].AutoRenewalExpireTime = expireTimes[certs[i].FileName]
+	}
+	return true
 }
 
 // TestNginx 测试Nginx配置
