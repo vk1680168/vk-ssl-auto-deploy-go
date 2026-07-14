@@ -2012,13 +2012,14 @@
         html += '</tr></thead><tbody>';
 
         sortedCerts.forEach((cert) => {
-          const statusClass = cert.status === 'valid' ? 'status-valid' : cert.status === 'warning' ? 'status-warning' : 'status-expired';
-          const statusText = cert.status === 'valid' ? '正常' : cert.status === 'warning' ? '即将过期' : '已过期';
+          const renewalBlocked = isAutoRenewalBlocked(cert.remainingDays, cert.auto_renewal_expire_time);
+          const statusClass = renewalBlocked ? 'status-expired' : cert.status === 'valid' ? 'status-valid' : cert.status === 'warning' ? 'status-warning' : 'status-expired';
+          const statusText = renewalBlocked ? '即将过期' : cert.status === 'valid' ? '正常' : cert.status === 'warning' ? '即将过期' : '已过期';
 
           html += '<tr>';
           html += '<td>' + escapeHtml(cert.domain) + '</td>';
           html += '<td>' + formatDate(cert.notAfter) + '</td>';
-          html += '<td>' + cert.remainingDays + ' 天</td>';
+          html += '<td>' + formatRemainingDays(cert.remainingDays, cert.auto_renewal_expire_time) + '</td>';
           html += '<td>' + formatAutoRenewalExpireTime(cert.auto_renewal_expire_time) + '</td>';
           html += '<td><span class="status-badge ' + statusClass + '">' + statusText + '</span></td>';
           html += '<td>';
@@ -2310,6 +2311,58 @@
           hour: '2-digit',
           minute: '2-digit',
         });
+      }
+
+      function formatRemainingDays(value, autoRenewalExpireTime) {
+        const remainingDays = Number(value);
+        let html = escapeHtml(String(value)) + ' 天';
+
+        if (Number.isFinite(remainingDays) && remainingDays > 0 && remainingDays < 30) {
+          const expectedRenewalDays = Math.max(1, remainingDays - 14 + 1);
+          if (canRenewAtExpectedTime(expectedRenewalDays, autoRenewalExpireTime)) {
+            html += '<div style="margin-top: 4px; color: #888; font-size: 0.8em; white-space: nowrap">预计 ' + expectedRenewalDays + ' 天后续期</div>';
+          }
+        }
+
+        return html;
+      }
+
+      function canRenewAtExpectedTime(expectedRenewalDays, autoRenewalExpireTime) {
+        if (!autoRenewalExpireTimeAvailable) {
+          return false;
+        }
+        if (autoRenewalExpireTime === undefined || autoRenewalExpireTime === null || autoRenewalExpireTime === '' || Number(autoRenewalExpireTime) === 0) {
+          return true;
+        }
+
+        const timestamp = Number(autoRenewalExpireTime);
+        if (!Number.isFinite(timestamp) || timestamp < 0) {
+          return false;
+        }
+
+        const expireTime = timestamp < 1e12 ? timestamp * 1000 : timestamp;
+        const expectedRenewalTime = Date.now() + serverTimeOffset + expectedRenewalDays * 24 * 60 * 60 * 1000;
+        return expectedRenewalTime <= expireTime;
+      }
+
+      function isAutoRenewalBlocked(remainingDaysValue, autoRenewalExpireTime) {
+        const remainingDays = Number(remainingDaysValue);
+        if (!autoRenewalExpireTimeAvailable || !Number.isFinite(remainingDays) || remainingDays <= 0 || remainingDays >= 30) {
+          return false;
+        }
+        if (autoRenewalExpireTime === undefined || autoRenewalExpireTime === null || autoRenewalExpireTime === '' || Number(autoRenewalExpireTime) === 0) {
+          return false;
+        }
+
+        const timestamp = Number(autoRenewalExpireTime);
+        if (!Number.isFinite(timestamp) || timestamp < 0) {
+          return false;
+        }
+
+        const expectedRenewalDays = Math.max(1, remainingDays - 14 + 1);
+        const expireTime = timestamp < 1e12 ? timestamp * 1000 : timestamp;
+        const expectedRenewalTime = Date.now() + serverTimeOffset + expectedRenewalDays * 24 * 60 * 60 * 1000;
+        return expectedRenewalTime > expireTime;
       }
 
       function formatAutoRenewalExpireTime(value) {
