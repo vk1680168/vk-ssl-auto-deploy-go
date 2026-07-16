@@ -46,8 +46,8 @@ func NewScheduler(certSvc *CertService) *Scheduler {
 		minute = FixedScheduleTime.Minute
 	} else {
 		r := rand.New(rand.NewSource(time.Now().UnixNano()))
-		randomMinute := r.Intn(780) // 780分钟 = 13小时（22:00 - 次日11:00）
-		hour = (22 + randomMinute/60) % 24
+		randomMinute := r.Intn(240) // 240分钟 = 4小时（02:00 - 06:00）
+		hour = 2 + randomMinute/60
 		minute = randomMinute % 60
 	}
 
