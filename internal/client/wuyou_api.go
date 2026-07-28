@@ -15,7 +15,7 @@ import (
 )
 
 // BaseURL 无忧SSL API基础URL
-const BaseURL = "https://openapi-ssl.vk168.top/http"
+const BaseURL = "https://openapi-ssl.vk168.cc.cd/http"
 
 // WuyouAPIClient 无忧SSL API客户端
 type WuyouAPIClient struct {
