@@ -70,11 +70,16 @@ func (s *Server) ScanNginxServers(c *gin.Context) {
 
 	scanResult := nginxService.MatchCertDomains(blocks, certInfo.Domains)
 
-	// 检查是否所有匹配的站点配置文件都可写
+	// 检查所有可部署站点配置文件是否可写
 	allWritable := true
-	for _, m := range scanResult.Matched {
-		if !m.Writable {
-			allWritable = false
+	for _, sites := range [][]service.NginxServerBlock{scanResult.Matched, scanResult.PartialMatched} {
+		for _, m := range sites {
+			if !m.Writable {
+				allWritable = false
+				break
+			}
+		}
+		if !allWritable {
 			break
 		}
 	}
@@ -83,10 +88,11 @@ func (s *Server) ScanNginxServers(c *gin.Context) {
 		"code": 0,
 		"msg":  "success",
 		"data": gin.H{
-			"certDomains": certInfo.Domains,
-			"matched":     scanResult.Matched,
-			"unmatched":   scanResult.Unmatched,
-			"allWritable": allWritable,
+			"certDomains":    certInfo.Domains,
+			"matched":        scanResult.Matched,
+			"partialMatched": scanResult.PartialMatched,
+			"unmatched":      scanResult.Unmatched,
+			"allWritable":    allWritable,
 		},
 	})
 }
@@ -123,6 +129,7 @@ func (s *Server) DeploySSLToNginx(c *gin.Context) {
 	}
 
 	certDir := s.certService.GetCertDir()
+	certPath := filepath.Join(certDir, req.FileName+".crt")
 	certFilePath := filepath.Join(certDir, req.FileName+".pem")
 	keyFilePath := filepath.Join(certDir, req.FileName+".key")
 
@@ -141,10 +148,27 @@ func (s *Server) DeploySSLToNginx(c *gin.Context) {
 		return
 	}
 
+	certData, err := os.ReadFile(certPath)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 500,
+			"msg":  "读取证书域名失败: " + err.Error(),
+		})
+		return
+	}
+	certInfo, err := util.ParseCertificateInfo(string(certData), req.FileName)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 500,
+			"msg":  "解析证书失败: " + err.Error(),
+		})
+		return
+	}
+
 	util.LogInfo("[SSL部署] 开始部署证书 %s 到 %d 个站点", req.FileName, len(req.Servers))
 
 	nginxService := s.certService.GetNginxService()
-	result := nginxService.DeploySSLToServers(certFilePath, keyFilePath, req.Servers, certDir, req.BaotaMapping)
+	result := nginxService.DeploySSLToServers(certFilePath, keyFilePath, req.Servers, certDir, certInfo.Domains, req.BaotaMapping)
 
 	if result.Success {
 		c.JSON(http.StatusOK, gin.H{

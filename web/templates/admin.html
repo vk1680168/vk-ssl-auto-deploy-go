@@ -782,6 +782,30 @@
         border-left: 3px solid #00ff88;
       }
 
+      .deploy-section-title.partial {
+        color: #ffc107;
+        background: rgba(255, 193, 7, 0.08);
+        border-left: 3px solid #ffc107;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .deploy-select-partial {
+        border: 1px solid rgba(255, 193, 7, 0.5);
+        border-radius: 4px;
+        padding: 4px 8px;
+        color: #ffc107;
+        background: transparent;
+        cursor: pointer;
+        font-size: 0.8em;
+      }
+
+      .deploy-select-partial:hover {
+        background: rgba(255, 193, 7, 0.12);
+      }
+
       .deploy-section-title.unmatched {
         color: #888;
         background: rgba(255, 255, 255, 0.03);
@@ -859,6 +883,14 @@
       .deploy-server-names {
         color: #e0e0e0;
         font-weight: 500;
+        word-break: break-all;
+      }
+
+      .deploy-server-match-detail {
+        margin-top: 5px;
+        color: #999;
+        font-size: 0.85em;
+        line-height: 1.45;
         word-break: break-all;
       }
 
@@ -2503,11 +2535,12 @@
       function renderDeployServers(data) {
         const body = document.getElementById('deployModalBody');
         const matched = data.matched || [];
+        const partialMatched = data.partialMatched || [];
         const unmatched = data.unmatched || [];
         const certDomains = data.certDomains || [];
         const allWritable = data.allWritable !== false;
 
-        if (matched.length === 0 && unmatched.length === 0) {
+        if (matched.length === 0 && partialMatched.length === 0 && unmatched.length === 0) {
           body.innerHTML =
             '<div class="deploy-empty">未扫描到任何Nginx站点配置</div>' +
             '<div class="deploy-footer"><button class="btn-secondary" onclick="closeDeployModal()">关闭</button></div>';
@@ -2528,16 +2561,27 @@
         html += '<div class="deploy-server-list">';
 
         if (matched.length > 0) {
-          html += '<div class="deploy-section-title matched">匹配的站点 (' + matched.length + ')</div>';
+          html += '<div class="deploy-section-title matched">完全匹配的站点 (' + matched.length + ')</div>';
           matched.forEach(function (srv, idx) {
-            // Missing recommendedDeploy means an older backend; keep the historical default checked state.
-            html += renderServerItem(srv, 'matched-' + idx, srv.recommendedDeploy !== false);
+            html += renderServerItem(srv, 'matched-' + idx, true, false);
           });
+        }
+
+        if (partialMatched.length > 0) {
+          html += '<div class="deploy-section-title partial">';
+          html += '<span>部分匹配的站点 (' + partialMatched.length + ')</span>';
+          html += '<button type="button" class="deploy-select-partial" onclick="selectAllPartialServers()">选择全部部分匹配</button>';
+          html += '</div>';
+          html += '<div id="partialMatchedList">';
+          partialMatched.forEach(function (srv, idx) {
+            html += renderServerItem(srv, 'partial-' + idx, false, false);
+          });
+          html += '</div>';
         }
 
         if (unmatched.length > 0) {
           html += '<div class="deploy-section-title unmatched" onclick="toggleUnmatchedList()">';
-          html += '<span>其他站点 (' + unmatched.length + ')</span>';
+          html += '<span>不匹配的站点 (' + unmatched.length + ')</span>';
           html += '<span class="deploy-toggle-icon collapsed" id="unmatchedToggleIcon">&#9660;</span>';
           html += '</div>';
           html += '<div class="deploy-unmatched-list collapsed" id="unmatchedList">';
@@ -2569,6 +2613,9 @@
 
       function renderServerItem(srv, id, checked, readonly) {
         const names = (srv.serverNames || []).join(', ');
+        const matchCount = Number.isFinite(Number(srv.matchCount)) ? Number(srv.matchCount) : 0;
+        const matchTotal = Number.isFinite(Number(srv.matchTotal)) ? Number(srv.matchTotal) : (srv.serverNames || []).length;
+        const matchLevel = srv.matchLevel || (readonly ? 'none' : 'full');
 
         let badges = '<div class="deploy-server-badges">';
         if (srv.hasSSL) {
@@ -2589,10 +2636,19 @@
         }
         badges += '</div>';
 
+        let matchDetail = '<div class="deploy-server-match-detail">匹配度：' + matchCount + '/' + matchTotal + '</div>';
+        if ((srv.matchedServerNames || []).length > 0) {
+          matchDetail += '<div class="deploy-server-match-detail">证书覆盖：' + escapeHtml(srv.matchedServerNames.join(', ')) + '</div>';
+        }
+        if ((srv.unmatchedServerNames || []).length > 0) {
+          matchDetail += '<div class="deploy-server-match-detail">未覆盖：' + escapeHtml(srv.unmatchedServerNames.join(', ')) + '</div>';
+        }
+
         if (readonly) {
           let html = '<div class="deploy-server-item readonly">';
           html += '<div class="deploy-server-info">';
           html += '<div class="deploy-server-names">' + escapeHtml(names) + '</div>';
+          html += matchDetail;
           html += '<div class="deploy-server-file">' + escapeHtml(srv.configFile || '') + '</div>';
           html += '</div>';
           html += badges;
@@ -2601,14 +2657,21 @@
         }
 
         let html = '<label class="deploy-server-item" for="deploy-cb-' + id + '">';
-        html += '<input type="checkbox" id="deploy-cb-' + id + '" data-server=\'' + escapeAttr(JSON.stringify(srv)) + "' " + (checked ? 'checked' : '') + '>';
+        html += '<input class="deploy-server-select" type="checkbox" id="deploy-cb-' + id + '" data-match-level="' + escapeAttr(matchLevel) + '" data-server=\'' + escapeAttr(JSON.stringify(srv)) + "' " + (checked ? 'checked' : '') + '>';
         html += '<div class="deploy-server-info">';
         html += '<div class="deploy-server-names">' + escapeHtml(names) + '</div>';
+        html += matchDetail;
         html += '<div class="deploy-server-file">' + escapeHtml(srv.configFile || '') + '</div>';
         html += '</div>';
         html += badges;
         html += '</label>';
         return html;
+      }
+
+      function selectAllPartialServers() {
+        document.querySelectorAll('#partialMatchedList .deploy-server-select').forEach(function (checkbox) {
+          checkbox.checked = true;
+        });
       }
 
       function toggleUnmatchedList() {
@@ -2632,7 +2695,7 @@
       }
 
       async function executeDeployToNginx() {
-        const checkboxes = document.querySelectorAll('#deployModalBody input[type="checkbox"]:checked');
+        const checkboxes = document.querySelectorAll('#deployModalBody .deploy-server-select:checked');
         if (checkboxes.length === 0) {
           showAlert('提示', '请至少选择一个站点', 'warning');
           return;

@@ -151,8 +151,54 @@ func TestParseServerNameIgnoresInlineComment(t *testing.T) {
 
 	service := &NginxService{}
 	result := service.MatchCertDomains([]NginxServerBlock{block}, []string{"*.fsq.pub"})
-	if len(result.Matched) != 1 {
-		t.Fatalf("expected commented server_name block to match cert domain, got %#v", result)
+	if len(result.PartialMatched) != 1 || result.PartialMatched[0].MatchCount != 1 || result.PartialMatched[0].MatchTotal != 4 {
+		t.Fatalf("expected commented server_name block to be a 1/4 partial match, got %#v", result)
+	}
+}
+
+func TestMatchCertDomainsClassifiesAndDeduplicatesServerNames(t *testing.T) {
+	service := &NginxService{}
+	result := service.MatchCertDomains([]NginxServerBlock{
+		{ServerNames: []string{"a.example.com", "b.example.com"}},
+		{ServerNames: []string{"a.example.com", "c.example.com"}},
+		{ServerNames: []string{"unknown.other.net", "another.other.net"}},
+		{ServerNames: []string{"A.Example.com", "a.example.com", "b.example.com"}},
+		{ServerNames: []string{"foo.wild.example.com", "nested.foo.wild.example.com"}},
+		{ServerNames: []string{"a.example.com"}, RedirectOnly: true},
+	}, []string{"a.example.com", "b.example.com", "*.wild.example.com"})
+
+	if len(result.Matched) != 2 {
+		t.Fatalf("full matches = %d, want 2", len(result.Matched))
+	}
+	if result.Matched[1].MatchCount != 2 || result.Matched[1].MatchTotal != 2 {
+		t.Fatalf("case-insensitive duplicate match = %d/%d, want 2/2", result.Matched[1].MatchCount, result.Matched[1].MatchTotal)
+	}
+	if len(result.PartialMatched) != 2 {
+		t.Fatalf("partial matches = %d, want 2", len(result.PartialMatched))
+	}
+	if result.PartialMatched[0].MatchCount != 1 || result.PartialMatched[0].MatchTotal != 2 {
+		t.Fatalf("partial match = %d/%d, want 1/2", result.PartialMatched[0].MatchCount, result.PartialMatched[0].MatchTotal)
+	}
+	if result.PartialMatched[1].MatchCount != 1 || result.PartialMatched[1].MatchTotal != 2 {
+		t.Fatalf("wildcard partial match = %d/%d, want 1/2", result.PartialMatched[1].MatchCount, result.PartialMatched[1].MatchTotal)
+	}
+	if len(result.Unmatched) != 1 || result.Unmatched[0].MatchCount != 0 || result.Unmatched[0].MatchTotal != 2 {
+		t.Fatalf("unmatched result = %#v, want one 0/2 block", result.Unmatched)
+	}
+}
+
+func TestValidateServerSelectionRejectsUnmatchedBlocks(t *testing.T) {
+	blocks := []NginxServerBlock{
+		{ServerNames: []string{"a.example.com", "b.example.com"}, ConfigFile: "site.conf", ServerIndex: 0, StartLine: 1, EndLine: 4, BlockHash: "full", Listen: []string{"443 ssl"}},
+		{ServerNames: []string{"a.example.com", "other.example.com"}, ConfigFile: "site.conf", ServerIndex: 1, StartLine: 5, EndLine: 8, BlockHash: "partial", Listen: []string{"443 ssl"}},
+		{ServerNames: []string{"other.example.com", "another.example.com"}, ConfigFile: "site.conf", ServerIndex: 2, StartLine: 9, EndLine: 12, BlockHash: "none", Listen: []string{"443 ssl"}},
+	}
+
+	if err := validateServerSelection(blocks, blocks[:2], []string{"a.example.com", "b.example.com"}); err != nil {
+		t.Fatalf("full and partial selections should be allowed: %v", err)
+	}
+	if err := validateServerSelection(blocks, blocks[2:], []string{"a.example.com", "b.example.com"}); err == nil || !strings.Contains(err.Error(), "0/2") {
+		t.Fatalf("unmatched selection error = %v, want 0/2 rejection", err)
 	}
 }
 

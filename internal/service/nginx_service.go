@@ -444,21 +444,26 @@ func formatNginxPath(filePath string) string {
 
 // NginxServerBlock 表示一个nginx server块的信息
 type NginxServerBlock struct {
-	ServerNames       []string `json:"serverNames"`
-	ConfigFile        string   `json:"configFile"`
-	Listen            []string `json:"listen"`
-	RootPath          string   `json:"rootPath,omitempty"`
-	HasSSL            bool     `json:"hasSSL"`
-	SSLCertPath       string   `json:"sslCertPath,omitempty"`
-	SSLKeyPath        string   `json:"sslKeyPath,omitempty"`
-	AutoRenew         bool     `json:"autoRenew"`
-	Writable          bool     `json:"writable"`
-	ServerIndex       int      `json:"serverIndex"`
-	StartLine         int      `json:"startLine"`
-	EndLine           int      `json:"endLine"`
-	BlockHash         string   `json:"blockHash"`
-	RedirectOnly      bool     `json:"redirectOnly"`
-	RecommendedDeploy bool     `json:"recommendedDeploy"`
+	ServerNames          []string `json:"serverNames"`
+	MatchCount           int      `json:"matchCount"`
+	MatchTotal           int      `json:"matchTotal"`
+	MatchLevel           string   `json:"matchLevel"`
+	MatchedServerNames   []string `json:"matchedServerNames,omitempty"`
+	UnmatchedServerNames []string `json:"unmatchedServerNames,omitempty"`
+	ConfigFile           string   `json:"configFile"`
+	Listen               []string `json:"listen"`
+	RootPath             string   `json:"rootPath,omitempty"`
+	HasSSL               bool     `json:"hasSSL"`
+	SSLCertPath          string   `json:"sslCertPath,omitempty"`
+	SSLKeyPath           string   `json:"sslKeyPath,omitempty"`
+	AutoRenew            bool     `json:"autoRenew"`
+	Writable             bool     `json:"writable"`
+	ServerIndex          int      `json:"serverIndex"`
+	StartLine            int      `json:"startLine"`
+	EndLine              int      `json:"endLine"`
+	BlockHash            string   `json:"blockHash"`
+	RedirectOnly         bool     `json:"redirectOnly"`
+	RecommendedDeploy    bool     `json:"recommendedDeploy"`
 }
 
 type parsedServerBlock struct {
@@ -494,8 +499,9 @@ func MarkAutoRenew(blocks []NginxServerBlock, certDir string) {
 
 // NginxScanResult nginx扫描结果
 type NginxScanResult struct {
-	Matched   []NginxServerBlock `json:"matched"`
-	Unmatched []NginxServerBlock `json:"unmatched"`
+	Matched        []NginxServerBlock `json:"matched"`
+	PartialMatched []NginxServerBlock `json:"partialMatched"`
+	Unmatched      []NginxServerBlock `json:"unmatched"`
 }
 
 // DumpConfig 通过 nginx -T 获取完整的nginx配置
@@ -796,8 +802,9 @@ func isHTTPSRedirectReturn(line string) bool {
 // MatchCertDomains 将证书域名与nginx server块进行匹配
 func (s *NginxService) MatchCertDomains(blocks []NginxServerBlock, certDomains []string) NginxScanResult {
 	result := NginxScanResult{
-		Matched:   []NginxServerBlock{},
-		Unmatched: []NginxServerBlock{},
+		Matched:        []NginxServerBlock{},
+		PartialMatched: []NginxServerBlock{},
+		Unmatched:      []NginxServerBlock{},
 	}
 
 	for _, block := range blocks {
@@ -805,9 +812,13 @@ func (s *NginxService) MatchCertDomains(blocks []NginxServerBlock, certDomains [
 			continue
 		}
 
-		if blockMatchesCert(block, certDomains) {
+		classifyServerBlock(&block, certDomains)
+		switch block.MatchLevel {
+		case "full":
 			result.Matched = append(result.Matched, block)
-		} else {
+		case "partial":
+			result.PartialMatched = append(result.PartialMatched, block)
+		default:
 			result.Unmatched = append(result.Unmatched, block)
 		}
 	}
@@ -816,6 +827,9 @@ func (s *NginxService) MatchCertDomains(blocks []NginxServerBlock, certDomains [
 }
 
 func shouldSkipServerBlock(block NginxServerBlock) bool {
+	if block.RedirectOnly {
+		return true
+	}
 	if len(block.ServerNames) == 0 {
 		return true
 	}
@@ -830,15 +844,87 @@ func shouldSkipServerBlock(block NginxServerBlock) bool {
 	return allSkip
 }
 
-func blockMatchesCert(block NginxServerBlock, certDomains []string) bool {
+func classifyServerBlock(block *NginxServerBlock, certDomains []string) {
+	matched := []string{}
+	unmatched := []string{}
+	seen := make(map[string]bool)
+
 	for _, serverName := range block.ServerNames {
+		serverName = strings.TrimSpace(serverName)
+		if serverName == "" {
+			continue
+		}
+		key := strings.ToLower(serverName)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+
+		isMatched := false
 		for _, certDomain := range certDomains {
 			if domainMatches(certDomain, serverName) {
-				return true
+				isMatched = true
+				break
 			}
 		}
+		if isMatched {
+			matched = append(matched, serverName)
+		} else {
+			unmatched = append(unmatched, serverName)
+		}
 	}
-	return false
+
+	block.MatchCount = len(matched)
+	block.MatchTotal = len(matched) + len(unmatched)
+	block.MatchedServerNames = matched
+	block.UnmatchedServerNames = unmatched
+	switch {
+	case block.MatchTotal > 0 && block.MatchCount == block.MatchTotal:
+		block.MatchLevel = "full"
+	case block.MatchCount > 0:
+		block.MatchLevel = "partial"
+	default:
+		block.MatchLevel = "none"
+	}
+}
+
+func serverBlockKey(block NginxServerBlock) string {
+	return fmt.Sprintf("%s#%d", block.ConfigFile, block.ServerIndex)
+}
+
+// ValidateDeployableServers verifies that selected blocks are still present and
+// have at least one domain covered by the certificate.
+func (s *NginxService) ValidateDeployableServers(servers []NginxServerBlock, certDomains []string) error {
+	output, err := s.DumpConfig()
+	if err != nil {
+		return err
+	}
+
+	return validateServerSelection(s.ParseServerBlocks(output), servers, certDomains)
+}
+
+func validateServerSelection(blocks, servers []NginxServerBlock, certDomains []string) error {
+	currentByKey := make(map[string]NginxServerBlock, len(blocks))
+	for _, block := range blocks {
+		currentByKey[serverBlockKey(block)] = block
+	}
+
+	for _, selected := range servers {
+		current, exists := currentByKey[serverBlockKey(selected)]
+		if !exists || !serverBlockIdentityMatches(current, selected) {
+			return fmt.Errorf("Nginx配置已变化，请重新扫描后再部署: %s", strings.Join(selected.ServerNames, ", "))
+		}
+		if selected.RedirectOnly || current.RedirectOnly {
+			return fmt.Errorf("仅HTTP到HTTPS跳转的server块不允许部署: %s", strings.Join(current.ServerNames, ", "))
+		}
+
+		classifyServerBlock(&current, certDomains)
+		if current.MatchLevel == "none" {
+			return fmt.Errorf("选中的站点与证书没有匹配域名（%d/%d）: %s", current.MatchCount, current.MatchTotal, strings.Join(current.ServerNames, ", "))
+		}
+	}
+
+	return nil
 }
 
 // domainMatches 检查证书域名是否匹配server_name（支持通配符）
@@ -905,13 +991,22 @@ func formatPermissionError(err error, filePath string) string {
 }
 
 // DeploySSLToServers 将SSL证书部署到指定的nginx server块
-func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, servers []NginxServerBlock, certDir string, baotaMapping bool) *NginxResult {
+func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, servers []NginxServerBlock, certDir string, certDomains []string, baotaMapping bool) *NginxResult {
 	nginxDir := s.config.GetNginxDir()
 	if nginxDir == "" || strings.TrimSpace(nginxDir) == "" {
 		return &NginxResult{
 			Code:    NginxCodeError,
 			Success: false,
 			Message: "未配置Nginx路径",
+		}
+	}
+
+	if err := s.ValidateDeployableServers(servers, certDomains); err != nil {
+		return &NginxResult{
+			Code:    NginxCodeError,
+			Success: false,
+			Message: "站点匹配校验失败",
+			Error:   err.Error(),
 		}
 	}
 
