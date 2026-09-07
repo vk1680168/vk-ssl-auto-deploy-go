@@ -69,6 +69,12 @@ func (s *Server) ScanNginxServers(c *gin.Context) {
 	service.MarkAutoRenew(blocks, certDir)
 
 	scanResult := nginxService.MatchCertDomains(blocks, certInfo.Domains)
+	baota := nginxService.DetectBaota(scanResult.Matched, scanResult.PartialMatched, scanResult.Unmatched)
+	baotaMappingErr := service.ValidateBaotaMappings(blocks, scanResult.Matched)
+	baotaMappingMessage := ""
+	if baotaMappingErr != nil {
+		baotaMappingMessage = baotaMappingErr.Error()
+	}
 
 	// 检查所有可部署站点配置文件是否可写
 	allWritable := true
@@ -88,11 +94,17 @@ func (s *Server) ScanNginxServers(c *gin.Context) {
 		"code": 0,
 		"msg":  "success",
 		"data": gin.H{
-			"certDomains":    certInfo.Domains,
-			"matched":        scanResult.Matched,
-			"partialMatched": scanResult.PartialMatched,
-			"unmatched":      scanResult.Unmatched,
-			"allWritable":    allWritable,
+			"certDomains":         certInfo.Domains,
+			"matched":             scanResult.Matched,
+			"partialMatched":      scanResult.PartialMatched,
+			"unmatched":           scanResult.Unmatched,
+			"allWritable":         allWritable,
+			"baotaDetected":       baota.Detected,
+			"baotaSiteCount":      baota.SiteCount,
+			"nonBaotaSiteCount":   baota.NonBaotaSiteCount,
+			"baotaDetectMessage":  baota.Message,
+			"baotaMappingSafe":    baotaMappingErr == nil,
+			"baotaMappingMessage": baotaMappingMessage,
 		},
 	})
 }

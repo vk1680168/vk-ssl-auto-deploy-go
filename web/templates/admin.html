@@ -945,6 +945,16 @@
         color: #f44336;
       }
 
+      .deploy-baota-status {
+        margin-left: 8px;
+        color: #888;
+        font-size: 0.85em;
+      }
+
+      .deploy-baota-status.detected {
+        color: #00ff88;
+      }
+
       .deploy-server-badges {
         display: flex;
         flex-direction: column;
@@ -2539,6 +2549,8 @@
         const unmatched = data.unmatched || [];
         const certDomains = data.certDomains || [];
         const allWritable = data.allWritable !== false;
+        const baotaDetected = data.baotaDetected === true;
+        const baotaMappingDefault = baotaDetected && data.baotaMappingSafe === true && matched.length > 0 && matched.every((srv) => typeof srv.baotaSiteName === 'string' && srv.baotaSiteName.length > 0);
 
         if (matched.length === 0 && partialMatched.length === 0 && unmatched.length === 0) {
           body.innerHTML =
@@ -2595,12 +2607,17 @@
 
         html += '<div class="deploy-options">';
         html += '<div class="switch-group">';
-        html += '<span class="switch-label">同步到宝塔证书目录</span>';
+        html += '<span class="switch-label">同步到宝塔证书目录';
+        html += '<span class="deploy-baota-status' + (baotaDetected ? ' detected' : '') + '" title="' + escapeAttr(data.baotaDetectMessage || '') + '">';
+        html += (baotaDetected ? '已检测到宝塔环境' : '未确认宝塔环境') + '</span></span>';
         html += '<label class="switch">';
-        html += '<input type="checkbox" id="baotaMappingSwitch">';
+        html += '<input type="checkbox" id="baotaMappingSwitch"' + (baotaMappingDefault ? ' checked' : '') + '>';
         html += '<span class="switch-slider"></span>';
         html += '</label>';
         html += '</div>';
+        if (data.baotaMappingMessage) {
+          html += '<div class="deploy-permission-warning">' + escapeHtml(data.baotaMappingMessage) + '</div>';
+        }
         html += '</div>';
 
         html += '<div class="deploy-footer">';

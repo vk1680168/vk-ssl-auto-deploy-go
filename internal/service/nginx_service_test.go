@@ -121,6 +121,82 @@ func TestRedirectOnlyBlocksAreNotRecommendedByDefault(t *testing.T) {
 	}
 }
 
+func TestFormatNginxPathOmitsQuotesForSimplePaths(t *testing.T) {
+	windowsPathWant := `"C:\\certs\\aa.vk520.cc.pem"`
+	if runtime.GOOS == "windows" {
+		windowsPathWant = `"C:/certs/aa.vk520.cc.pem"`
+	}
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{
+			name: "simple linux path",
+			path: "/vk-cert/aa.vk520.cc.pem",
+			want: "/vk-cert/aa.vk520.cc.pem",
+		},
+		{
+			name: "already quoted simple linux path",
+			path: `"/vk-cert/aa.vk520.cc.key"`,
+			want: "/vk-cert/aa.vk520.cc.key",
+		},
+		{
+			name: "space",
+			path: "/vk-cert/aa vk520.cc.pem",
+			want: `"/vk-cert/aa vk520.cc.pem"`,
+		},
+		{
+			name: "nginx comment marker",
+			path: "/vk-cert/aa#vk520.cc.pem",
+			want: `"/vk-cert/aa#vk520.cc.pem"`,
+		},
+		{
+			name: "nginx directive delimiter",
+			path: "/vk-cert/aa;vk520.cc.pem",
+			want: `"/vk-cert/aa;vk520.cc.pem"`,
+		},
+		{
+			name: "windows drive path",
+			path: `C:\certs\aa.vk520.cc.pem`,
+			want: windowsPathWant,
+		},
+		{
+			name: "embedded quote",
+			path: `/vk-cert/aa"vk520.cc.pem`,
+			want: `"/vk-cert/aa\"vk520.cc.pem"`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := formatNginxPath(test.path); got != test.want {
+				t.Fatalf("formatNginxPath(%q) = %q, want %q", test.path, got, test.want)
+			}
+		})
+	}
+}
+
+func TestApplySSLToServerBlockOmitsQuotesForBaotaPaths(t *testing.T) {
+	lines := []string{
+		"server {",
+		"    listen 443 ssl;",
+		"    server_name aa.vk520.cc;",
+		"}",
+	}
+	updated := applySSLToServerBlock(lines, "/vk-cert/aa.vk520.cc.pem", "/vk-cert/aa.vk520.cc.key", "/vk-cert", nginxCapabilities{})
+	content := strings.Join(updated, "\n")
+	if !strings.Contains(content, "ssl_certificate    /vk-cert/aa.vk520.cc.pem;") {
+		t.Fatalf("certificate path should be unquoted: %s", content)
+	}
+	if !strings.Contains(content, "ssl_certificate_key    /vk-cert/aa.vk520.cc.key;") {
+		t.Fatalf("key path should be unquoted: %s", content)
+	}
+	if strings.Contains(content, `ssl_certificate    "/vk-cert/aa.vk520.cc.pem";`) || strings.Contains(content, `ssl_certificate_key    "/vk-cert/aa.vk520.cc.key";`) {
+		t.Fatalf("simple certificate paths should not be quoted: %s", content)
+	}
+}
+
 func TestParseServerBlockRootPathAndBaotaSiteName(t *testing.T) {
 	blocks := parseServerBlocksFromContent(duplicateServerConfig, "/etc/nginx/conf.d/site.conf")
 	if got := blocks[1].block.RootPath; got != "/www/wwwroot/api.vip2003.cn" {

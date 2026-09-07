@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -439,7 +438,28 @@ func formatNginxPath(filePath string) string {
 		return ""
 	}
 
-	return `"` + filepath.ToSlash(filepath.Clean(cleanPath)) + `"`
+	cleanPath = filepath.ToSlash(filepath.Clean(cleanPath))
+	if isSafeNginxUnquotedPath(cleanPath) {
+		return cleanPath
+	}
+
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(cleanPath) + `"`
+}
+
+func isSafeNginxUnquotedPath(filePath string) bool {
+	if filePath == "" {
+		return false
+	}
+	for _, char := range filePath {
+		if (char >= 'a' && char <= 'z') ||
+			(char >= 'A' && char <= 'Z') ||
+			(char >= '0' && char <= '9') ||
+			char == '/' || char == '.' || char == '_' || char == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // NginxServerBlock 表示一个nginx server块的信息
@@ -453,6 +473,7 @@ type NginxServerBlock struct {
 	ConfigFile           string   `json:"configFile"`
 	Listen               []string `json:"listen"`
 	RootPath             string   `json:"rootPath,omitempty"`
+	BaotaSiteName        string   `json:"baotaSiteName,omitempty"`
 	HasSSL               bool     `json:"hasSSL"`
 	SSLCertPath          string   `json:"sslCertPath,omitempty"`
 	SSLKeyPath           string   `json:"sslKeyPath,omitempty"`
@@ -464,6 +485,8 @@ type NginxServerBlock struct {
 	BlockHash            string   `json:"blockHash"`
 	RedirectOnly         bool     `json:"redirectOnly"`
 	RecommendedDeploy    bool     `json:"recommendedDeploy"`
+	sslPaths             []string
+	certificateScan      *nginxCertificateScan
 }
 
 type parsedServerBlock struct {
@@ -538,7 +561,7 @@ func (s *NginxService) ParseServerBlocks(nginxTOutput string) []NginxServerBlock
 	// nginx -T 输出格式: "# configuration file /path/to/file:"
 	configFilePattern := regexp.MustCompile(`^#\s*configuration\s+file\s+(.+?):\s*$`)
 
-	scanner := bufio.NewScanner(strings.NewReader(nginxTOutput))
+	var sources []nginxConfigSource
 	var fullLines []struct {
 		line   string
 		file   string
@@ -546,11 +569,15 @@ func (s *NginxService) ParseServerBlocks(nginxTOutput string) []NginxServerBlock
 	}
 	fileLineNos := make(map[string]int)
 
-	for scanner.Scan() {
-		line := scanner.Text()
+	for _, line := range strings.Split(nginxTOutput, "\n") {
+		line = strings.TrimSuffix(line, "\r")
 		if matches := configFilePattern.FindStringSubmatch(line); len(matches) > 1 {
 			currentFile = strings.TrimSpace(matches[1])
+			sources = append(sources, nginxConfigSource{file: currentFile})
 			continue
+		}
+		if len(sources) > 0 {
+			sources[len(sources)-1].lines = append(sources[len(sources)-1].lines, line)
 		}
 		// 忽略备份目录下的配置文件，避免把历史备份也扫描进来
 		if isPathWithinDir(currentFile, backupBaseDir) {
@@ -566,9 +593,13 @@ func (s *NginxService) ParseServerBlocks(nginxTOutput string) []NginxServerBlock
 
 	fileIndexes := make(map[string]int)
 	for _, parsed := range parseServerBlocksFromEntries(fullLines, fileIndexes) {
-		if len(parsed.block.ServerNames) > 0 {
-			blocks = append(blocks, parsed.block)
-		}
+		// Keep unnamed/default blocks for certificate mapping conflict checks.
+		// MatchCertDomains filters them out of the deployment UI.
+		blocks = append(blocks, parsed.block)
+	}
+	scan := scanNginxCertificateReferences(sources, blocks)
+	for i := range blocks {
+		blocks[i].certificateScan = scan
 	}
 
 	return blocks
@@ -727,12 +758,14 @@ func extractServerBlock(lines []struct {
 		if strings.HasPrefix(trimmed, "ssl_certificate ") && !strings.HasPrefix(trimmed, "ssl_certificate_key") {
 			val := nginxDirectiveValue(trimmed, "ssl_certificate")
 			block.SSLCertPath = trimOptionalQuotes(val)
+			block.sslPaths = append(block.sslPaths, block.SSLCertPath)
 			block.HasSSL = true
 		}
 
 		if strings.HasPrefix(trimmed, "ssl_certificate_key ") {
 			val := nginxDirectiveValue(trimmed, "ssl_certificate_key")
 			block.SSLKeyPath = trimOptionalQuotes(val)
+			block.sslPaths = append(block.sslPaths, block.SSLKeyPath)
 		}
 
 		if trimmed == "ssl on;" {
@@ -740,6 +773,7 @@ func extractServerBlock(lines []struct {
 		}
 	}
 
+	block.BaotaSiteName = baotaSiteNameFromRoot(block.RootPath)
 	return block
 }
 
@@ -895,12 +929,23 @@ func serverBlockKey(block NginxServerBlock) string {
 // ValidateDeployableServers verifies that selected blocks are still present and
 // have at least one domain covered by the certificate.
 func (s *NginxService) ValidateDeployableServers(servers []NginxServerBlock, certDomains []string) error {
+	return s.validateDeployableServers(servers, certDomains, false)
+}
+
+func (s *NginxService) validateDeployableServers(servers []NginxServerBlock, certDomains []string, baotaMapping bool) error {
 	output, err := s.DumpConfig()
 	if err != nil {
 		return err
 	}
 
-	return validateServerSelection(s.ParseServerBlocks(output), servers, certDomains)
+	blocks := s.ParseServerBlocks(output)
+	if err := validateServerSelection(blocks, servers, certDomains); err != nil {
+		return err
+	}
+	if baotaMapping {
+		return ValidateBaotaMappings(blocks, servers)
+	}
+	return nil
 }
 
 func validateServerSelection(blocks, servers []NginxServerBlock, certDomains []string) error {
@@ -1001,7 +1046,7 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 		}
 	}
 
-	if err := s.ValidateDeployableServers(servers, certDomains); err != nil {
+	if err := s.validateDeployableServers(servers, certDomains, baotaMapping); err != nil {
 		return &NginxResult{
 			Code:    NginxCodeError,
 			Success: false,
@@ -1032,7 +1077,12 @@ func (s *NginxService) DeploySSLToServers(certFilePath, keyFilePath string, serv
 	}
 
 	// 检测nginx能力
-	caps := s.DetectCapabilities()
+	baota := s.DetectBaota(servers)
+	util.LogInfo("[SSL部署] 宝塔检测: %s，可映射站点=%d，不可映射站点=%d，同步开关=%v", baota.Message, baota.SiteCount, baota.NonBaotaSiteCount, baotaMapping)
+	if baotaMapping && !baota.Detected {
+		util.LogWarning("[SSL部署] 未确认宝塔环境，按用户选择尝试同步到 %s", baotaCertBaseDir)
+	}
+	caps := s.detectCapabilities(baota.Detected)
 
 	// 按配置文件分组，避免同一文件多次读写
 	fileGroups := make(map[string][]NginxServerBlock)
@@ -1345,31 +1395,6 @@ func removeSymlinkIfTarget(linkPath, targetPath string) error {
 	return os.Remove(linkPath)
 }
 
-func baotaSiteNameFromRoot(rootPath string) string {
-	rootPath = strings.TrimSpace(filepath.ToSlash(trimOptionalQuotes(rootPath)))
-	if rootPath == "" {
-		return ""
-	}
-	if !strings.HasSuffix(baotaWWWRootPrefix, "/") {
-		return ""
-	}
-	if !strings.HasPrefix(rootPath, baotaWWWRootPrefix) {
-		return ""
-	}
-
-	rest := strings.TrimPrefix(rootPath, baotaWWWRootPrefix)
-	rest = strings.TrimLeft(rest, "/")
-	if rest == "" {
-		return ""
-	}
-
-	siteName := strings.Split(rest, "/")[0]
-	if siteName == "" || siteName == "." || siteName == ".." || strings.Contains(siteName, `\`) {
-		return ""
-	}
-	return siteName
-}
-
 func (s *NginxService) restoreBackups(backups map[string]string, origPerms map[string]os.FileMode) {
 	for original, backup := range backups {
 		data, err := os.ReadFile(backup)
@@ -1657,6 +1682,9 @@ func updateSelectedServerBlocksSSL(content, configFile string, servers []NginxSe
 }
 
 func serverBlockIdentityMatches(current, selected NginxServerBlock) bool {
+	if current.RootPath != selected.RootPath {
+		return false
+	}
 	if current.BlockHash != selected.BlockHash {
 		return false
 	}
@@ -1874,7 +1902,11 @@ type nginxCapabilities struct {
 
 // DetectCapabilities checks nginx -V output to determine supported features
 func (s *NginxService) DetectCapabilities() nginxCapabilities {
-	caps := nginxCapabilities{}
+	return s.detectCapabilities(s.DetectBaota().Detected)
+}
+
+func (s *NginxService) detectCapabilities(baotaDetected bool) nginxCapabilities {
+	caps := nginxCapabilities{isBaota: baotaDetected}
 	nginxDir := s.config.GetNginxDir()
 	if nginxDir == "" {
 		return caps
@@ -1922,29 +1954,8 @@ func (s *NginxService) DetectCapabilities() nginxCapabilities {
 		}
 	}
 
-	// 检测宝塔环境
-	if isBaotaEnvironment(nginxDir) {
-		caps.isBaota = true
-	}
-
 	util.LogInfo("[Nginx] 能力检测: HTTP/2指令=%v, HTTP/3=%v, TLS1.3=%v, 宝塔=%v", caps.supportsHTTP2Directive, caps.supportsHTTP3, caps.supportsTLS13, caps.isBaota)
 	return caps
-}
-
-// isBaotaEnvironment 检测是否为宝塔环境
-func isBaotaEnvironment(nginxPath string) bool {
-	// 方式1: nginx路径特征
-	if strings.Contains(nginxPath, "/www/server/") {
-		return true
-	}
-	// 方式2: 宝塔面板标志文件
-	btPaths := []string{"/www/server/panel/class/panelPlugin.py", "/www/server/panel/BT-Panel"}
-	for _, p := range btPaths {
-		if _, err := os.Stat(p); err == nil {
-			return true
-		}
-	}
-	return false
 }
 
 type existingDirectives struct {
