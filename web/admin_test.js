@@ -59,13 +59,17 @@ for (const scenario of scenarios) {
     assert.ok(input, 'mapping switch should remain visible');
     assert.equal(/\schecked(?:\s|>)/.test(input[0]), scenario.checked);
     assert.doesNotMatch(input[0], /disabled/);
-    assert.ok(html.includes(scenario.data.baotaDetected ? '已检测到宝塔环境' : '未确认宝塔环境'));
+    if (scenario.data.baotaDetected) {
+      assert.ok(html.includes('已检测到宝塔环境'));
+    } else {
+      assert.doesNotMatch(html, /未确认宝塔环境/);
+    }
   });
 }
 
 test('detection tooltip escapes server messages', () => {
   const { context, elements } = loadAdmin();
-  context.renderDeployServers({ matched: [baotaServer], baotaDetectMessage: '"><img src=x onerror=alert(1)>' });
+  context.renderDeployServers({ baotaDetected: true, matched: [baotaServer], baotaDetectMessage: '"><img src=x onerror=alert(1)>' });
   const html = elements.get('deployModalBody').innerHTML;
   assert.doesNotMatch(html, /<img/);
   assert.ok(html.includes('&quot;&gt;&lt;img'));
