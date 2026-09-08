@@ -216,22 +216,33 @@ func (a *app) request(ctx context.Context, method, path string, body interface{}
 	return resp, nil
 }
 
-func (a *app) api(ctx context.Context, method, path string, body, target interface{}) error {
+type apiResponse struct {
+	Code                           int             `json:"code"`
+	Msg                            string          `json:"msg"`
+	Data                           json.RawMessage `json:"data"`
+	AutoRenewalExpireTimeAvailable *bool           `json:"autoRenewalExpireTimeAvailable"`
+}
+
+func (a *app) callAPI(ctx context.Context, method, path string, body interface{}) (*apiResponse, error) {
 	resp, err := a.request(ctx, method, path, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
-	var envelope struct {
-		Code int             `json:"code"`
-		Msg  string          `json:"msg"`
-		Data json.RawMessage `json:"data"`
-	}
+	var envelope apiResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&envelope); err != nil {
-		return fmt.Errorf("后台响应无效 (HTTP %d): %w", resp.StatusCode, err)
+		return nil, fmt.Errorf("后台响应无效 (HTTP %d): %w", resp.StatusCode, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || envelope.Code != 0 {
-		return fmt.Errorf("%s (HTTP %d, code %d)", envelope.Msg, resp.StatusCode, envelope.Code)
+		return nil, fmt.Errorf("%s (HTTP %d, code %d)", envelope.Msg, resp.StatusCode, envelope.Code)
+	}
+	return &envelope, nil
+}
+
+func (a *app) api(ctx context.Context, method, path string, body, target interface{}) error {
+	envelope, err := a.callAPI(ctx, method, path, body)
+	if err != nil {
+		return err
 	}
 	if target != nil {
 		return json.Unmarshal(envelope.Data, target)

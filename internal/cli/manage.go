@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"vk-ssl-auto-deploy-go/internal/service"
 )
@@ -250,42 +251,83 @@ func (a *app) certCommand(ctx context.Context, args []string) error {
 	}
 }
 
-func (a *app) localCertificates(ctx context.Context) ([]service.LocalCertInfo, error) {
-	var certs []service.LocalCertInfo
-	if err := a.api(ctx, "GET", "/admin/api/certs/local", nil, &certs); err != nil {
-		return nil, err
-	}
-	// Certificate names, unlike remaining days, do not change on renewal.
-	// Every view numbers the complete list before applying any filter.
-	sort.Slice(certs, func(i, j int) bool { return certs[i].FileName < certs[j].FileName })
-	return certs, nil
+type localCertificateList struct {
+	certs                          []service.LocalCertInfo
+	autoRenewalExpireTimeAvailable bool
 }
 
-func (a *app) printLocalCertificates(certs []service.LocalCertInfo, filter string) error {
+func (a *app) localCertificates(ctx context.Context) (localCertificateList, error) {
+	var list localCertificateList
+	response, err := a.callAPI(ctx, "GET", "/admin/api/certs/local", nil)
+	if err != nil {
+		return list, err
+	}
+	if err := json.Unmarshal(response.Data, &list.certs); err != nil {
+		return list, err
+	}
+	list.autoRenewalExpireTimeAvailable = response.AutoRenewalExpireTimeAvailable == nil || *response.AutoRenewalExpireTimeAvailable
+	// Certificate names, unlike remaining days, do not change on renewal.
+	// Every view numbers the complete list before applying any filter.
+	sort.Slice(list.certs, func(i, j int) bool { return list.certs[i].FileName < list.certs[j].FileName })
+	return list, nil
+}
+
+func (a *app) printLocalCertificates(list localCertificateList, filter string) error {
 	fmt.Fprintln(a.out, "本机证书列表")
-	if len(certs) == 0 {
+	if len(list.certs) == 0 {
 		fmt.Fprintln(a.out, "本机暂无证书，请先获取最新证书")
 		return nil
 	}
 	w := tabwriter.NewWriter(a.out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "序号\t证书名\t域名\t过期时间\t剩余天数\t状态")
-	for i, c := range certs {
+	fmt.Fprintln(w, "序号\t证书名\t域名\t过期时间\t剩余天数\t自动续期截止时间\t状态")
+	for i, c := range list.certs {
 		if filter != "" && !strings.Contains(strings.ToLower(c.FileName+","+strings.Join(c.Domains, ",")), strings.ToLower(filter)) {
 			continue
 		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%d\t%s\n", i+1, c.FileName, strings.Join(c.Domains, ","), c.NotAfter.Format("2006-01-02"), c.RemainingDays, c.Status)
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%d\t%s\t%s\n", i+1, c.FileName, strings.Join(c.Domains, ","), c.NotAfter.Format("2006-01-02"), c.RemainingDays, formatAutoRenewalExpireTime(c.AutoRenewalExpireTime, list.autoRenewalExpireTimeAvailable), certificateStatusText(c.Status))
 	}
 	return w.Flush()
 }
 
+func formatAutoRenewalExpireTime(timestamp int64, available bool) string {
+	if !available {
+		return "获取失败"
+	}
+	if timestamp == 0 {
+		return "无限制"
+	}
+	if timestamp < 0 {
+		return "--"
+	}
+	// 与管理后台一致，兼容秒级和毫秒级 Unix 时间戳。
+	if timestamp < 1e12 {
+		return time.Unix(timestamp, 0).Format("2006-01-02")
+	}
+	return time.UnixMilli(timestamp).Format("2006-01-02")
+}
+
+func certificateStatusText(status string) string {
+	switch status {
+	case "valid":
+		return "正常"
+	case "warning":
+		return "即将过期"
+	case "expired":
+		return "已过期"
+	default:
+		return "未知"
+	}
+}
+
 func (a *app) chooseDeploymentCertificate(ctx context.Context, reference string) (string, error) {
-	certs, err := a.localCertificates(ctx)
+	list, err := a.localCertificates(ctx)
 	if err != nil {
 		return "", err
 	}
-	if err := a.printLocalCertificates(certs, ""); err != nil {
+	if err := a.printLocalCertificates(list, ""); err != nil {
 		return "", err
 	}
+	certs := list.certs
 	if len(certs) == 0 {
 		return "", fmt.Errorf("没有可部署的本机证书，请先获取最新证书")
 	}
