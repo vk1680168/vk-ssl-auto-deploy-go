@@ -1,146 +1,89 @@
-#!/bin/bash
-set -e
-
-INSTALL_DIR="/vk-ssl"
-SERVICE_NAME="vk-ssl-auto-deploy"
-BIN_NAME="vk-ssl-auto-deploy"
-PACKAGE_JSON_URL="https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/package.json"
-STATE_PATH="/tmp/vk-ssl-auto-deploy-update.state.json"
-LOG_PATH="/tmp/vk-ssl-auto-deploy-update.log"
-
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m'
-
-info()  { echo -e "${GREEN}[INFO]${NC} $1"; }
-warn()  { echo -e "${YELLOW}[WARN]${NC} $1"; }
-error() { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
-
-write_state() {
-  local phase="$1"
-  local percent="${2:-0}"
-  local downloaded="${3:-0}"
-  local total="${4:-0}"
-  local message="${5:-}"
-  local ts
-  ts=$(date -Iseconds 2>/dev/null || date +"%Y-%m-%dT%H:%M:%S%z")
-  printf '{"phase":"%s","percent":%s,"bytesDownloaded":%s,"totalBytes":%s,"message":"%s","updatedAt":"%s"}\n' \
-    "$phase" "$percent" "$downloaded" "$total" "$(echo "$message" | sed 's/"/\\"/g')" "$ts" > "$STATE_PATH"
+#!/usr/bin/env bash
+# Reuse the install transaction for validation, locking, rollback and CLI setup.
+set -Eeuo pipefail
+URL="${VK_SSL_INSTALL_SCRIPT_URL:-https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh}"
+[ "$(id -u)" -eq 0 ] || { echo "[ERROR] 请使用 root 运行" >&2; exit 1; }
+TASK_SCRIPT="$(mktemp "${TMPDIR:-/tmp}/vk-ssl-update.XXXXXX")"
+TASK_RUNNER=""
+HANDED_OFF=false
+report_failure() {
+    # Preserve an existing installer's detailed error, or a running task's state.
+    (
+        state_dir="${VK_SSL_STATE_DIR:-/tmp}"
+        state="$state_dir/vk-ssl-auto-deploy-update.state.json"
+        exec 9>"${VK_SSL_LOCK_PATH:-/run/lock/vk-ssl-auto-deploy-maintenance.lock}"
+        flock -n 9 || exit 0
+        mkdir -p "$state_dir"
+        if ! grep -q '"phase":"error"' "$state" 2>/dev/null; then
+            temp="$(mktemp "$state.XXXXXX")"
+            printf '%s\n' '{"phase":"error","percent":0,"message":"升级脚本下载或执行失败，请查看终端输出或升级日志"}' > "$temp"
+            mv -f -- "$temp" "$state"
+        fi
+    ) || true
 }
-
-get_file_size() {
-  local f="$1"
-  if [ ! -f "$f" ]; then
-    echo 0
-    return
-  fi
-  local n=""
-  n="$(stat -c%s "$f" 2>/dev/null || true)"
-  case "$n" in
-    ''|*[!0-9]*) n="$(stat -f%z "$f" 2>/dev/null || true)" ;;
-  esac
-  case "$n" in
-    ''|*[!0-9]*) n="$(wc -c < "$f" 2>/dev/null | tr -d ' ' || true)" ;;
-  esac
-  case "$n" in
-    ''|*[!0-9]*) n=0 ;;
-  esac
-  echo "$n"
-}
-
-if [ "$(id -u)" -ne 0 ]; then
-  error "请使用 root 用户运行此脚本，例如: sudo bash update.sh"
-fi
-
-mkdir -p "$(dirname "$STATE_PATH")" 2>/dev/null || true
-touch "$LOG_PATH" 2>/dev/null || true
-write_state "init" 0 0 0 "初始化更新任务"
-
-VERSION="$(curl -fsSL "$PACKAGE_JSON_URL" 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 | tr -d '\r' | xargs || true)"
-if [ -z "$VERSION" ]; then
-  write_state "error" 0 0 0 "无法从 package.json 获取版本号"
-  error "无法从 package.json 获取版本号，请检查网络或稍后重试: $PACKAGE_JSON_URL"
-fi
-
-ARCH=$(uname -m)
-case "$ARCH" in
-  x86_64|amd64) ARCH_SUFFIX="amd64" ;;
-  aarch64|arm64) ARCH_SUFFIX="arm64" ;;
-  *) error "不支持的 CPU 架构: $ARCH（仅支持 amd64 / arm64）" ;;
-esac
-info "检测到 CPU 架构: $ARCH -> $ARCH_SUFFIX"
-
-BASE_URL="https://gitee.com/vk168/vk-ssl-auto-deploy-go/releases/download/${VERSION}"
-DOWNLOAD_URL="${BASE_URL}/vk-ssl-auto-deploy-linux-${ARCH_SUFFIX}"
-
-BIN_PATH="${INSTALL_DIR}/${BIN_NAME}"
-if [ ! -f "$BIN_PATH" ]; then
-  write_state "error" 0 0 0 "未检测到已安装的程序"
-  error "未检测到已安装的程序: $BIN_PATH。请先执行安装脚本 install.sh"
-fi
-
-TMP_BIN="/tmp/${BIN_NAME}.new.$(date +%s)"
-BACKUP_PATH="${BIN_PATH}.bak.$(date +%Y%m%d%H%M%S)"
-
-info "正在下载新版本 v${VERSION} ..." | tee -a "$LOG_PATH"
-write_state "downloading" 0 0 0 "开始下载 v${VERSION}"
-
-TOTAL_BYTES="$(curl -fsSLI "$DOWNLOAD_URL" 2>/dev/null | awk -F': ' 'tolower($1)=="content-length"{print $2}' | tr -d '\r' | tail -n 1 || true)"
-case "$TOTAL_BYTES" in
-  ''|*[!0-9]*) TOTAL_BYTES=0 ;;
-esac
-
-if command -v curl &>/dev/null; then
-  set +e
-  curl -fSL -o "$TMP_BIN" "$DOWNLOAD_URL" >>"$LOG_PATH" 2>&1 &
-  CURL_PID=$!
-  set -e
-  while kill -0 "$CURL_PID" 2>/dev/null; do
-    DOWNLOADED="$(get_file_size "$TMP_BIN")"
-    PERCENT=0
-    if [ "$TOTAL_BYTES" -gt 0 ] 2>/dev/null; then
-      PERCENT=$((DOWNLOADED * 100 / TOTAL_BYTES))
-      if [ "$PERCENT" -gt 99 ]; then PERCENT=99; fi
+finish() {
+    local rc="$?"
+    trap - EXIT
+    if [ "$HANDED_OFF" = false ]; then
+        rm -f -- "$TASK_SCRIPT"
+        if [ -n "$TASK_RUNNER" ]; then rm -f -- "$TASK_RUNNER"; fi
+        if [ "$rc" -ne 0 ]; then report_failure; fi
     fi
-    write_state "downloading" "$PERCENT" "$DOWNLOADED" "$TOTAL_BYTES" "下载中"
-    sleep 1
-  done
-  wait "$CURL_PID"
-elif command -v wget &>/dev/null; then
-  wget -qO "$TMP_BIN" "$DOWNLOAD_URL" >>"$LOG_PATH" 2>&1
+    exit "$rc"
+}
+trap finish EXIT
+CGROUP_FILE="${VK_SSL_CGROUP_FILE:-/proc/$$/cgroup}"
+[ -r "$CGROUP_FILE" ] || { echo "[ERROR] 无法读取服务控制组，已取消升级以保留原服务" >&2; exit 1; }
+if command -v curl >/dev/null; then
+    curl -fsSL --connect-timeout 10 --max-time 120 -o "$TASK_SCRIPT" "$URL"
+elif command -v wget >/dev/null; then
+    wget -q --timeout=60 -O "$TASK_SCRIPT" "$URL"
 else
-  write_state "error" 0 0 0 "未找到 curl 或 wget"
-  error "未找到 curl 或 wget，请先安装其中之一"
+    echo "[ERROR] 请先安装 curl 或 wget" >&2; exit 1
 fi
-
-if [ ! -s "$TMP_BIN" ]; then
-  rm -f "$TMP_BIN" 2>/dev/null || true
-  write_state "error" 0 0 "$TOTAL_BYTES" "下载失败：文件为空"
-  error "下载失败：文件为空"
+[ -s "$TASK_SCRIPT" ] || { echo "[ERROR] 安装脚本为空" >&2; exit 1; }
+# Old servers launch this script using nohup, which keeps it in the main
+# service's cgroup. Transfer the job before install.sh can stop that service.
+# Terminal callers and the new Go updater already run outside that cgroup.
+if grep -Eq '(^|/)vk-ssl-auto-deploy\.service(/|$)' "$CGROUP_FILE"; then
+    command -v systemd-run >/dev/null || { echo "[ERROR] 旧版后台升级需要 systemd-run，原服务未修改" >&2; exit 1; }
+    active="$(systemctl is-active vk-ssl-auto-deploy-update 2>/dev/null || true)"
+    case "$active" in
+        active|activating|deactivating)
+            rm -f -- "$TASK_SCRIPT"
+            trap - EXIT
+            echo "[ERROR] 更新任务正在执行中" >&2
+            exit 1
+            ;;
+    esac
+    systemctl reset-failed vk-ssl-auto-deploy-update 2>/dev/null || true
+    TASK_RUNNER="$(mktemp "${TMPDIR:-/tmp}/vk-ssl-update-runner.XXXXXX")"
+    # A standalone worker owns cleanup and failure reporting after the original
+    # service exits. Persist its inputs, since systemd does not inherit our env.
+    {
+        printf '#!/usr/bin/env bash\nset -Eeuo pipefail\n'
+        printf 'TASK_SCRIPT=%q\nTASK_RUNNER=%q\nHANDED_OFF=false\n' "$TASK_SCRIPT" "$TASK_RUNNER"
+        for setting in VK_SSL_INSTALL_DIR VK_SSL_UNIT_DIR VK_SSL_COMMAND_DIR VK_SSL_STATE_DIR VK_SSL_LOCK_PATH VK_SSL_PACKAGE_URL VK_SSL_RELEASE_BASE; do
+            if [[ -v "$setting" ]]; then printf 'export %s=%q\n' "$setting" "${!setting}"; fi
+        done
+        declare -f report_failure finish
+        printf 'trap finish EXIT\nbash "$TASK_SCRIPT" --update\n'
+    } > "$TASK_RUNNER"
+    # The worker may stop our cgroup before systemd-run returns. From this point
+    # the parent must not delete the files or overwrite the worker's result.
+    HANDED_OFF=true
+    # A simple service returns after startup, without waiting for the update.
+    # Avoid --no-block, which systemd 219 does not support.
+    if ! systemd-run --unit=vk-ssl-auto-deploy-update bash "$TASK_RUNNER"; then
+        active="$(systemctl is-active vk-ssl-auto-deploy-update 2>/dev/null || true)"
+        case "$active" in
+            active|activating|deactivating) ;;
+            *) HANDED_OFF=false ;;
+        esac
+        echo "[ERROR] 独立升级服务启动失败，请查看 journalctl -u vk-ssl-auto-deploy-update" >&2
+        exit 1
+    fi
+    echo "[INFO] 升级任务已提交，日志: journalctl -u vk-ssl-auto-deploy-update"
+    exit 0
 fi
-
-chmod +x "$TMP_BIN"
-FINAL_DOWNLOADED="$(get_file_size "$TMP_BIN")"
-write_state "downloaded" 100 "$FINAL_DOWNLOADED" "$TOTAL_BYTES" "下载完成"
-
-cp "$BIN_PATH" "$BACKUP_PATH"
-info "已备份旧版本: $BACKUP_PATH" | tee -a "$LOG_PATH"
-
-mv -f "$TMP_BIN" "$BIN_PATH"
-info "已替换可执行文件: $BIN_PATH" | tee -a "$LOG_PATH"
-
-write_state "restarting" 100 "$FINAL_DOWNLOADED" "$TOTAL_BYTES" "正在重启服务"
-info "正在重启服务: ${SERVICE_NAME} ..." | tee -a "$LOG_PATH"
-systemctl daemon-reload 2>/dev/null || true
-systemctl restart "${SERVICE_NAME}"
-
-sleep 2
-if systemctl is-active --quiet "${SERVICE_NAME}"; then
-  write_state "done" 100 "$FINAL_DOWNLOADED" "$TOTAL_BYTES" "更新完成"
-  info "更新完成，服务已启动成功" | tee -a "$LOG_PATH"
-else
-  write_state "done" 100 "$FINAL_DOWNLOADED" "$TOTAL_BYTES" "更新完成，但服务可能未正常启动"
-  warn "更新完成，但服务可能未正常启动，请查看日志: journalctl -u ${SERVICE_NAME} -f"
-fi
-
+bash "$TASK_SCRIPT" --update

@@ -2,11 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"vk-ssl-auto-deploy-go/internal/config"
 	"vk-ssl-auto-deploy-go/internal/util"
 )
 
@@ -33,7 +34,7 @@ type UpdateCheckResult struct {
 
 type UpdateService struct {
 	currentVersion string
-	packageJSONURL  string
+	packageJSONURL string
 
 	mu           sync.Mutex
 	lastChecked  time.Time
@@ -88,60 +89,59 @@ func (s *UpdateService) IsUpdating() (bool, time.Time) {
 	return s.isUpdating, s.updateStart
 }
 
+// StartUpdate launches a separate systemd unit. It survives restarting the main
+// service and also works when initiated by the terminal while that service is stopped.
 func (s *UpdateService) StartUpdate(ctx context.Context) error {
+	if runtime.GOOS != "linux" {
+		return errors.New("自动更新需要 Linux systemd 环境")
+	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.isUpdating {
-		s.mu.Unlock()
-		return errors.New("更新任务正在执行中")
+		return errors.New("更新任务正在启动中")
 	}
 	s.isUpdating = true
+	defer func() { s.isUpdating = false }()
 	s.updateStart = time.Now()
-	s.mu.Unlock()
-
-	go func() {
-		defer func() {
-			s.mu.Lock()
-			s.isUpdating = false
-			s.mu.Unlock()
-		}()
-
-		if runtime.GOOS == "windows" {
-			util.LogError("[系统更新] Windows 环境暂不支持自动更新")
-			return
+	active, _ := exec.CommandContext(ctx, "systemctl", "is-active", "vk-ssl-auto-deploy-update").Output()
+	if state := strings.TrimSpace(string(active)); state == "active" || state == "activating" || state == "deactivating" {
+		return errors.New("更新任务正在执行中")
+	}
+	// Failed transient units must be cleared before reusing their name.
+	_ = exec.CommandContext(ctx, "systemctl", "reset-failed", "vk-ssl-auto-deploy-update").Run()
+	state := fmt.Sprintf(`{"phase":"starting","percent":0,"bytesDownloaded":0,"totalBytes":0,"message":"更新任务已启动","updatedAt":"%s"}`+"\n", time.Now().Format(time.RFC3339))
+	if err := config.AtomicWrite("/tmp/vk-ssl-auto-deploy-update.state.json", []byte(state), 0644); err != nil {
+		return err
+	}
+	// pipefail reports a failed script download instead of treating an empty bash
+	// invocation as a successful update. The unit has its own process group/cgroup.
+	command := "set -o pipefail\n" + s.updateCmdStr + `
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  if ! grep -q '"phase":"error"' /tmp/vk-ssl-auto-deploy-update.state.json 2>/dev/null; then
+    tmp=$(mktemp /tmp/vk-ssl-auto-deploy-update.state.XXXXXX)
+    printf '%s\n' '{"phase":"error","percent":0,"message":"升级脚本下载或执行失败，请查看 journalctl -u vk-ssl-auto-deploy-update"}' > "$tmp"
+    mv -f -- "$tmp" /tmp/vk-ssl-auto-deploy-update.state.json
+  fi
+fi
+exit "$rc"
+`
+	// The default simple service returns after startup, not after the update.
+	// Omitting --no-block also supports systemd 219, which lacks that option.
+	cmd := exec.CommandContext(ctx, "systemd-run", "--unit=vk-ssl-auto-deploy-update",
+		"bash", "-c", command)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		// Do not replace the progress of a concurrent launch that won the unit name.
+		if exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "vk-ssl-auto-deploy-update").Run() != nil {
+			failed, _ := json.Marshal(map[string]any{"phase": "error", "message": "启动升级服务失败，请检查 systemd-run", "updatedAt": time.Now().Format(time.RFC3339)})
+			_ = config.AtomicWrite("/tmp/vk-ssl-auto-deploy-update.state.json", failed, 0644)
 		}
-
-		// 先写入一个初始 state，确保前端能立刻轮询到（即便脚本未写 state 或接口短暂不可用）
-		_ = os.WriteFile("/tmp/vk-ssl-auto-deploy-update.state.json", []byte(fmt.Sprintf(
-			`{"phase":"starting","percent":0,"bytesDownloaded":0,"totalBytes":0,"message":"%s","updatedAt":"%s"}`+"\n",
-			"更新任务已启动",
-			time.Now().Format(time.RFC3339),
-		)), 0644)
-
-		logPath := "/tmp/vk-ssl-auto-deploy-update.log"
-		cmd := exec.CommandContext(ctx, "sh", "-c",
-			fmt.Sprintf("nohup sh -c %q >>%s 2>&1 &", s.updateCmdStr, logPath),
-		)
-		cmd.Env = os.Environ()
-
-		util.LogInfo("[系统更新] 已开始执行更新脚本（后台运行）")
-		util.LogDim("[系统更新] 命令: %s", s.updateCmdStr)
-		util.LogDim("[系统更新] 日志: %s", logPath)
-
-		out, err := cmd.CombinedOutput()
-		if len(out) > 0 {
-			util.LogDim("[系统更新] 输出: %s", strings.TrimSpace(string(out)))
-		}
-		if err != nil {
-			util.LogError("[系统更新] 启动更新脚本失败: %v", err)
-			return
-		}
-
-		util.LogSuccess("[系统更新] 更新脚本已启动，服务可能会自动重启")
-	}()
-
+		return fmt.Errorf("启动升级服务失败: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	util.LogInfo("[系统更新] 独立升级服务已启动，日志: journalctl -u vk-ssl-auto-deploy-update")
 	return nil
 }
-
 func fetchLatestVersionFromPackageJSON(ctx context.Context, url string) (string, error) {
 	client := &http.Client{Timeout: 8 * time.Second}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -176,7 +176,9 @@ func fetchLatestVersionFromPackageJSON(ctx context.Context, url string) (string,
 
 // compareVersion returns:
 // -1 if a < b
-//  0 if a == b
+//
+//	0 if a == b
+//
 // +1 if a > b
 func compareVersion(a, b string) int {
 	a = strings.TrimSpace(strings.TrimPrefix(a, "v"))
@@ -252,4 +254,3 @@ func splitVersionParts(v string) []int {
 	}
 	return out
 }
-

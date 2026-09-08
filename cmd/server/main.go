@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"vk-ssl-auto-deploy-go/internal/api"
+	"vk-ssl-auto-deploy-go/internal/cli"
 	"vk-ssl-auto-deploy-go/internal/config"
 	"vk-ssl-auto-deploy-go/internal/service"
 	"vk-ssl-auto-deploy-go/web"
@@ -21,16 +22,46 @@ var (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "menu" {
+		if err := cli.Run(os.Args[2:], Version, BuildTime); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	// 命令行参数
 	port := flag.Int("port", 6001, "服务端口")
 	host := flag.String("host", "0.0.0.0", "监听地址")
 	configFile := flag.String("config", "", "配置文件路径")
 	showVersion := flag.Bool("version", false, "显示版本信息")
+	printPort := flag.Bool("print-port", false, "读取配置端口并退出（不启动服务）")
 	flag.Parse()
+	if flag.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "未知命令；终端管理请使用 menu，帮助请使用 -help")
+		os.Exit(2)
+	}
 
 	// 显示版本信息
 	if *showVersion {
 		fmt.Printf("vk-ssl-auto-deploy-go %s (built at %s)\n", Version, BuildTime)
+		return
+	}
+	if *printPort {
+		path := *configFile
+		if path == "" {
+			exe, _ := os.Executable()
+			path = filepath.Join(filepath.Dir(exe), "config.json")
+		}
+		cfg, err := config.Read(path)
+		if os.IsNotExist(err) {
+			fmt.Println(6001)
+			return
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(cfg.GetPort())
 		return
 	}
 
@@ -58,6 +89,16 @@ func main() {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		log.Fatalf("[错误] 加载配置失败: %v", err)
+	}
+	portSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "port" {
+			portSet = true
+		}
+	})
+	*port, err = resolvePort(cfg.GetPort(), *port, portSet)
+	if err != nil {
+		log.Fatal("[错误] ", err)
 	}
 
 	// 初始化服务
@@ -96,4 +137,15 @@ func main() {
 	if err := router.Run(addr); err != nil {
 		log.Fatalf("[错误] 服务启动失败: %v", err)
 	}
+}
+
+func resolvePort(configured, argument int, explicit bool) (int, error) {
+	port := configured
+	if explicit {
+		port = argument
+	}
+	if port < 1 || port > 65535 {
+		return 0, fmt.Errorf("端口必须在 1–65535 之间")
+	}
+	return port, nil
 }

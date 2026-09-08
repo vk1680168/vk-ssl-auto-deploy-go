@@ -13,6 +13,7 @@ SSL 证书自动部署工具 - Go 语言版本
 - 证书回调接收接口（可通过开关启用/关闭）
 - IP 白名单验证
 - 每日定时任务自动执行
+- Linux 中文终端管理菜单（`vk-ssl`）：服务、配置、证书、Nginx 和系统维护
 
 ## 快速安装
 
@@ -28,12 +29,14 @@ curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh |
 - 下载对应版本的可执行文件到 `/vk-ssl` 目录
 - 配置 systemd 服务并设置开机自启
 - 启动服务（默认端口 6001）
+- 安装全局 `vk-ssl` 命令，可从任意目录打开中文数字菜单
 
-如果检测到已有安装，会自动执行**升级流程**（备份旧版本、停止服务、下载新版本、重启服务）。
+如果检测到已有安装，会自动执行**升级流程**：先下载并验证新程序，再备份替换；升级失败会尝试恢复原程序及运行状态。配置、证书、部署备份和现有 systemd 配置保留，原本停止的服务在升级后仍保持停止。端口被其他程序占用时会报错，不会结束其他进程。
 
 安装完成后常用命令：
 
 ```bash
+vk-ssl                               # 中文终端管理菜单（普通用户使用 sudo vk-ssl）
 systemctl status vk-ssl-auto-deploy    # 查看状态
 journalctl -u vk-ssl-auto-deploy -f    # 查看日志
 systemctl restart vk-ssl-auto-deploy   # 重启服务
@@ -43,8 +46,53 @@ systemctl stop vk-ssl-auto-deploy      # 停止服务
 卸载：
 
 ```bash
-systemctl stop vk-ssl-auto-deploy && systemctl disable vk-ssl-auto-deploy && rm /etc/systemd/system/vk-ssl-auto-deploy.service && systemctl daemon-reload
+vk-ssl  # 选择「7 系统维护」→「3 卸载」
 ```
+
+卸载保留配置文件、证书、Nginx 配置和部署备份。服务卸载后不再自动更新证书。
+
+### 终端管理菜单
+
+安装或升级完成后，在 Linux 的 SSH 终端中输入 `vk-ssl`（需要 root 和 systemd）。安装脚本只提示入口，不会自动进入菜单，也不会阻塞管道安装。
+
+```text
+========== VK SSL 终端管理 ==========
+1 服务管理
+2 配置管理
+3 证书管理
+4 Nginx 部署
+5 续期与部署记录
+6 日志
+7 系统维护
+0 退出
+```
+
+- **服务管理**：查看状态、启动、停止、重启，开启或关闭开机自启。
+- **配置管理**：编辑 API Key、证书目录、Nginx 路径、后台口令、端口、域名过滤、回调命令、接收 API 开关和 IP 白名单。API Key 和口令输入可见，完整显示原值。回车保留原值，可清空的字段输入 `:clear`；回调命令支持逐行输入，单独输入 `.` 结束。
+- **证书管理**：按剩余天数查看、搜索证书，查看详情、导出 ZIP 或手动更新。ZIP 默认保存到当前目录，也可指定目录或文件路径，覆盖已有文件前会确认。
+- **Nginx 部署**：检测和保存路径、测试配置、扫描站点，输入逗号分隔的序号多选部署。完全匹配站点默认选中，部分匹配站点可手动选择，不匹配和纯跳转站点不能部署。宝塔同步、部署前校验、备份及回滚与 Web 后台一致。
+- **续期与部署记录**：查看定时任务、续期截止时间、站点续期状态，还原配置或删除部署记录。远端信息不可用时显示「暂不可用」。
+- **日志**：查看最近 100 条日志或实时跟踪，实时跟踪时按 `Ctrl+C` 返回菜单。
+- **系统维护**：检查版本、升级或卸载。升级在独立 systemd 服务中执行，按 `Ctrl+C` 停止等待不会取消升级，可通过 `journalctl -u vk-ssl-auto-deploy-update` 查看结果。
+
+证书操作通过本机管理 API 执行，后台停止时会提示启动；状态、日志和基础配置仍可使用。退出菜单不会停止服务，手动更新显示「任务已提交」，执行结果请查看运行日志。
+
+菜单修改端口会校验占用情况；运行中的服务将重启，启动失败时尝试恢复原端口及运行状态。如果配置保存失败，原配置保持不变，并尝试直接恢复原服务。使用 systemd 自定义 `-port` 参数的安装应先移除该参数，再使用菜单修改端口。
+
+修改端口过程中按 `Ctrl+C`、断开 SSH 或收到终止信号时，菜单会先尝试恢复原端口及服务状态，再退出。配置保存会保留原文件的权限和 Unix 属主、属组；无法保留时会取消保存并保留原文件。
+
+标准安装自动使用 `/vk-ssl/config.json`。直接运行二进制时可使用：
+
+```bash
+./vk-ssl-auto-deploy menu -config /vk-ssl/config.json
+./vk-ssl-auto-deploy menu -config /vk-ssl/config.json -host 127.0.0.1 -port 6001
+```
+
+`-host` 仅接受本机 IP；`-port` 在菜单模式下只覆盖连接端口，使用它时不能通过菜单修改服务端口。非 Linux 平台继续使用 Web 后台。菜单需要交互终端，不接受管道输入。
+
+旧版本安装可再次执行一键安装命令或升级脚本，以安装/修复 `vk-ssl` 入口。发布新版时，应先构建并上传与 `package.json` 版本一致的二进制，再更新公开安装脚本；新版安装脚本会校验候选程序版本和读取端口的能力。
+
+从旧版 Web 后台发起升级时，升级脚本会将安装任务交给独立的 systemd 服务，再停止原服务，避免升级过程被一起终止。若无法启动独立升级服务，原安装保持不变；升级进度仍可在 Web 后台查看。
 
 ### 手动安装
 
@@ -210,6 +258,7 @@ Nginx 路径支持两个辅助操作：
   "domains": [],
   "callbackCommand": [],
   "password": "admin@123456",
+  "port": 6001,
   "enableAPI": false,
   "callbackIpWhitelist": []
 }
@@ -223,16 +272,19 @@ Nginx 路径支持两个辅助操作：
 | `domains`             | 指定需要拉取的域名列表（留空则处理所有）             |
 | `callbackCommand`     | 证书更新后执行的命令                                 |
 | `password`            | 管理后台访问口令                                     |
+| `port`                | 服务端口，旧配置缺省为 `6001`；显式 `-port` 参数优先 |
 | `enableAPI`           | 是否开启证书接收 API（`true`/`false`，默认 `false`） |
 | `callbackIpWhitelist` | IP 白名单，仅在 `enableAPI` 为 `true` 时生效         |
 
 ## 命令行参数
 
 ```
--port    服务端口（默认：6001）
+-port    服务端口（默认：config.json 中的 port，未配置时 6001）
 -host    监听地址（默认：0.0.0.0）
 -config  配置文件路径（默认：可执行文件同目录下的 config.json）
 -version 显示版本信息
+-print-port 只读取并输出配置端口，不启动服务（供安装脚本使用）
+menu     打开 Linux 中文终端管理菜单
 ```
 
 ## 从源码构建

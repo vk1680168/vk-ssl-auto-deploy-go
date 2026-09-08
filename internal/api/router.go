@@ -79,6 +79,7 @@ func (s *Server) SetupRouter() *gin.Engine {
 		certAPI.GET("/status", s.AuthMiddleware(), s.GetStatus)
 		certAPI.GET("/schedule-info", s.AuthMiddleware(), s.GetScheduleInfo)
 		certAPI.GET("/execute", s.AuthMiddleware(), s.ExecuteDeployTask)
+		certAPI.POST("/execute", s.AuthMiddleware(), s.ExecuteDeployTask)
 		certAPI.POST("/callback", s.HandleCertCallback)
 		certAPI.GET("/callback/test", s.TestCallback)
 	}

@@ -107,7 +107,11 @@ func (s *Server) ExecuteSystemUpdate(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
-	check, _ := s.updateSvc.Check(ctx)
+	check, checkErr := s.updateSvc.Check(ctx)
+	if checkErr != nil {
+		c.JSON(http.StatusOK, gin.H{"code": 500, "msg": "检查更新失败: " + checkErr.Error()})
+		return
+	}
 	if check != nil && !check.HasUpdate {
 		c.JSON(http.StatusOK, gin.H{
 			"code": 4002,
@@ -121,8 +125,9 @@ func (s *Server) ExecuteSystemUpdate(c *gin.Context) {
 		return
 	}
 
-	// 注意：不要在 handler 返回前 cancel 掉 ctx，否则后台更新脚本会立刻被取消（context canceled）
-	rctx, _ := context.WithTimeout(context.Background(), 2*time.Minute)
+	// Only launching the separate systemd unit is tied to this request.
+	rctx, launchCancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer launchCancel()
 	if err := s.updateSvc.StartUpdate(rctx); err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"code": 4001,
@@ -139,4 +144,3 @@ func (s *Server) ExecuteSystemUpdate(c *gin.Context) {
 		},
 	})
 }
-
