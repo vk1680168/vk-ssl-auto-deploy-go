@@ -72,6 +72,73 @@ func TestSupportedVersionStillChecksForUpdates(t *testing.T) {
 	}
 }
 
+func TestUpdateCheckDoesNotForwardProxyReferer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/package.json":
+			http.Redirect(w, r, "/raw/package.json?signature=public-file", http.StatusFound)
+		case "/raw/package.json":
+			if r.Referer() != "" {
+				http.Redirect(w, r, "/favicon.ico", http.StatusFound)
+				return
+			}
+			if r.URL.Query().Get("signature") != "public-file" {
+				t.Error("redirect lost the signed download query")
+			}
+			fmt.Fprint(w, `{"version":"3.1.0"}`)
+		case "/favicon.ico":
+			http.Error(w, "invalid Referer header", http.StatusForbidden)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	s := NewUpdateService("3.0.3")
+	s.packageJSONURL = srv.URL + "/package.json"
+	check, err := s.Check(context.Background())
+	if err != nil || !check.HasUpdate || check.LatestVersion != "3.1.0" {
+		t.Fatalf("redirected update check: %+v, %v", check, err)
+	}
+}
+
+func TestUpdateCheckRetriesAfterFailure(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			http.Error(w, "invalid Referer header", http.StatusForbidden)
+			return
+		}
+		fmt.Fprint(w, `{"version":"3.1.0"}`)
+	}))
+	defer srv.Close()
+	s := NewUpdateService("3.0.3")
+	s.packageJSONURL = srv.URL
+	if _, err := s.Check(context.Background()); err == nil {
+		t.Fatal("failed download reported success")
+	}
+	check, err := s.Check(context.Background())
+	if err != nil || !check.HasUpdate || calls != 2 {
+		t.Fatalf("failed check was cached: calls=%d, result=%+v, err=%v", calls, check, err)
+	}
+}
+
+func TestUpdateCheckLimitsRedirects(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		http.Redirect(w, r, "/package.json", http.StatusFound)
+	}))
+	defer srv.Close()
+	if _, err := fetchLatestVersionFromPackageJSON(context.Background(), srv.URL); err == nil {
+		t.Fatal("redirect loop reported success")
+	}
+	if calls != 10 {
+		t.Fatalf("redirect limit: requests=%d, want 10", calls)
+	}
+}
+
 func TestUpdateEnvironmentConfigSurvivesDifferentWorkingDirectory(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "config with spaces.json")

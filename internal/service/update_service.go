@@ -92,7 +92,7 @@ func (s *UpdateService) Check(ctx context.Context) (*UpdateCheckResult, error) {
 			RequiresReinstall: true, ReinstallMessage: message}, nil
 	}
 	s.mu.Lock()
-	if s.lastResult != nil && time.Since(s.lastChecked) < 30*time.Second {
+	if s.lastErr == nil && s.lastResult != nil && time.Since(s.lastChecked) < 30*time.Second {
 		res := *s.lastResult
 		err := s.lastErr
 		s.mu.Unlock()
@@ -277,7 +277,18 @@ func updateEnvironment(id, targetVersion, healthAddr, configPath string) ([]stri
 }
 
 func fetchLatestVersionFromPackageJSON(ctx context.Context, url string) (string, error) {
-	client := &http.Client{Timeout: 8 * time.Second}
+	client := &http.Client{
+		Timeout: 8 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("检查更新重定向次数过多")
+			}
+			// Go 自动生成的代理域名 Referer 会触发 Gitee 源码下载的防盗链检查。
+			// 公开文件通过签名 URL 下载，与 curl 一样不发送 Referer。
+			req.Header.Del("Referer")
+			return nil
+		},
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
