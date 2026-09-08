@@ -1,146 +1,77 @@
 #!/bin/bash
-set -e
-
-INSTALL_DIR="/vk-ssl"
-SERVICE_NAME="vk-ssl-auto-deploy"
-BIN_NAME="vk-ssl-auto-deploy"
-PACKAGE_JSON_URL="https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/package.json"
-STATE_PATH="/tmp/vk-ssl-auto-deploy-update.state.json"
-LOG_PATH="/tmp/vk-ssl-auto-deploy-update.log"
-
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m'
-
-info()  { echo -e "${GREEN}[INFO]${NC} $1"; }
-warn()  { echo -e "${YELLOW}[WARN]${NC} $1"; }
-error() { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
-
-write_state() {
-  local phase="$1"
-  local percent="${2:-0}"
-  local downloaded="${3:-0}"
-  local total="${4:-0}"
-  local message="${5:-}"
-  local ts
-  ts=$(date -Iseconds 2>/dev/null || date +"%Y-%m-%dT%H:%M:%S%z")
-  printf '{"phase":"%s","percent":%s,"bytesDownloaded":%s,"totalBytes":%s,"message":"%s","updatedAt":"%s"}\n' \
-    "$phase" "$percent" "$downloaded" "$total" "$(echo "$message" | sed 's/"/\\"/g')" "$ts" > "$STATE_PATH"
+set -Eeuo pipefail
+# Keep the public update.sh entrypoint and reuse the installer's progress,
+# validation, lock, replacement and rollback implementation.
+INSTALL_SCRIPT_URL="${VK_SSL_INSTALL_SCRIPT_URL:-https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh}"
+STATE_PATH="${VK_SSL_STATE_PATH:-/tmp/vk-ssl-auto-deploy-update.state.json}"
+LOCK_PATH="${VK_SSL_LOCK_PATH:-/run/lock/vk-ssl-auto-deploy-update.lock}"
+BIN_PATH="${VK_SSL_INSTALL_DIR:-/vk-ssl}/vk-ssl-auto-deploy"
+export VK_SSL_UPDATE_TASK_ID="${VK_SSL_UPDATE_TASK_ID:-$(date +%s)-$$}"
+[[ "$VK_SSL_UPDATE_TASK_ID" =~ ^[a-zA-Z0-9_-]+$ ]] || { printf '[ERROR] 无效更新任务编号\n' >&2; exit 1; }
+[ "$(id -u)" -eq 0 ] || { printf '[ERROR] 请使用 root 用户运行更新脚本\n' >&2; exit 1; }
+mkdir -p "$(dirname "$LOCK_PATH")" "$(dirname "$STATE_PATH")"
+if [ "${VK_SSL_LOCK_HELD:-0}" != 1 ]; then
+  exec 9>"$LOCK_PATH"
+  flock -n 9 || { printf '[ERROR] 其他安装或更新正在执行\n' >&2; exit 1; }
+  export VK_SSL_LOCK_HELD=1
+fi
+bootstrap_state() {
+  local temporary
+  temporary=$(mktemp "$(dirname "$STATE_PATH")/.vk-ssl-state.XXXXXX")
+  printf '{"taskId":"%s","phase":"%s","percent":0,"bytesDownloaded":0,"totalBytes":0,"message":"%s","updatedAt":"%s"}\n' \
+    "$VK_SSL_UPDATE_TASK_ID" "$1" "$2" "$(date -Iseconds)" > "$temporary"
+  chmod 644 "$temporary"
+  mv -f "$temporary" "$STATE_PATH"
 }
+error() { bootstrap_state error "$*"; printf '[ERROR] %s\n' "$*" >&2; exit 1; }
 
-get_file_size() {
-  local f="$1"
-  if [ ! -f "$f" ]; then
-    echo 0
-    return
+# Keep this offline gate identical in install.sh and update.sh (both support curl | bash).
+auto_update_supported() {
+  local pattern='^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+  [[ "$1" =~ $pattern ]] || return 2
+  local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}" prerelease="${BASH_REMATCH[4]}"
+  if [ "${#major}" -eq 1 ] && [[ "$major" < 3 ]]; then return 1; fi
+  if [ "$major" = 3 ] && [ "$minor" = 0 ] && [ "$patch" = 0 ] && [ -n "$prerelease" ]; then return 1; fi
+  return 0
+}
+check_installed_version() {
+  local output installed pattern='^vk-ssl-auto-deploy-go[[:space:]]+([^[:space:]]+)[[:space:]]+\(built at .+\)$'
+  output=$("$BIN_PATH" -version 2>/dev/null) || error "无法识别当前版本，不支持自动升级。请备份配置和证书，手动卸载旧程序后重新安装。"
+  output="${output%$'\r'}"
+  [[ "$output" =~ $pattern ]] || error "无法识别当前版本，不支持自动升级。请备份配置和证书，手动卸载旧程序后重新安装。"
+  installed="${BASH_REMATCH[1]}"
+  if auto_update_supported "$installed"; then return 0
+  else
+    local result=$?
+    [ "$result" -ne 2 ] || error "无法识别当前版本，不支持自动升级。请备份配置和证书，手动卸载旧程序后重新安装。"
+    error "当前版本为 ${installed}，低于 3.0.0，不支持自动升级。请备份配置和证书，手动卸载旧程序后重新安装。"
   fi
-  local n=""
-  n="$(stat -c%s "$f" 2>/dev/null || true)"
-  case "$n" in
-    ''|*[!0-9]*) n="$(stat -f%z "$f" 2>/dev/null || true)" ;;
-  esac
-  case "$n" in
-    ''|*[!0-9]*) n="$(wc -c < "$f" 2>/dev/null | tr -d ' ' || true)" ;;
-  esac
-  case "$n" in
-    ''|*[!0-9]*) n=0 ;;
-  esac
-  echo "$n"
 }
-
-if [ "$(id -u)" -ne 0 ]; then
-  error "请使用 root 用户运行此脚本，例如: sudo bash update.sh"
-fi
-
-mkdir -p "$(dirname "$STATE_PATH")" 2>/dev/null || true
-touch "$LOG_PATH" 2>/dev/null || true
-write_state "init" 0 0 0 "初始化更新任务"
-
-VERSION="$(curl -fsSL "$PACKAGE_JSON_URL" 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 | tr -d '\r' | xargs || true)"
-if [ -z "$VERSION" ]; then
-  write_state "error" 0 0 0 "无法从 package.json 获取版本号"
-  error "无法从 package.json 获取版本号，请检查网络或稍后重试: $PACKAGE_JSON_URL"
-fi
-
-ARCH=$(uname -m)
-case "$ARCH" in
-  x86_64|amd64) ARCH_SUFFIX="amd64" ;;
-  aarch64|arm64) ARCH_SUFFIX="arm64" ;;
-  *) error "不支持的 CPU 架构: $ARCH（仅支持 amd64 / arm64）" ;;
-esac
-info "检测到 CPU 架构: $ARCH -> $ARCH_SUFFIX"
-
-BASE_URL="https://gitee.com/vk168/vk-ssl-auto-deploy-go/releases/download/${VERSION}"
-DOWNLOAD_URL="${BASE_URL}/vk-ssl-auto-deploy-linux-${ARCH_SUFFIX}"
-
-BIN_PATH="${INSTALL_DIR}/${BIN_NAME}"
-if [ ! -f "$BIN_PATH" ]; then
-  write_state "error" 0 0 0 "未检测到已安装的程序"
-  error "未检测到已安装的程序: $BIN_PATH。请先执行安装脚本 install.sh"
-fi
-
-TMP_BIN="/tmp/${BIN_NAME}.new.$(date +%s)"
-BACKUP_PATH="${BIN_PATH}.bak.$(date +%Y%m%d%H%M%S)"
-
-info "正在下载新版本 v${VERSION} ..." | tee -a "$LOG_PATH"
-write_state "downloading" 0 0 0 "开始下载 v${VERSION}"
-
-TOTAL_BYTES="$(curl -fsSLI "$DOWNLOAD_URL" 2>/dev/null | awk -F': ' 'tolower($1)=="content-length"{print $2}' | tr -d '\r' | tail -n 1 || true)"
-case "$TOTAL_BYTES" in
-  ''|*[!0-9]*) TOTAL_BYTES=0 ;;
-esac
-
-if command -v curl &>/dev/null; then
-  set +e
-  curl -fSL -o "$TMP_BIN" "$DOWNLOAD_URL" >>"$LOG_PATH" 2>&1 &
-  CURL_PID=$!
-  set -e
-  while kill -0 "$CURL_PID" 2>/dev/null; do
-    DOWNLOADED="$(get_file_size "$TMP_BIN")"
-    PERCENT=0
-    if [ "$TOTAL_BYTES" -gt 0 ] 2>/dev/null; then
-      PERCENT=$((DOWNLOADED * 100 / TOTAL_BYTES))
-      if [ "$PERCENT" -gt 99 ]; then PERCENT=99; fi
-    fi
-    write_state "downloading" "$PERCENT" "$DOWNLOADED" "$TOTAL_BYTES" "下载中"
-    sleep 1
-  done
-  wait "$CURL_PID"
-elif command -v wget &>/dev/null; then
-  wget -qO "$TMP_BIN" "$DOWNLOAD_URL" >>"$LOG_PATH" 2>&1
+TMP_SCRIPT=''
+cleanup() {
+  local result=$?
+  trap - EXIT INT TERM
+  if [ "$result" -ne 0 ]; then
+    if ! grep -q '"phase":"error"' "$STATE_PATH" 2>/dev/null; then bootstrap_state error "更新脚本下载或执行失败，请检查网络和更新日志"; fi
+    printf '[ERROR] 更新失败，请检查更新状态和日志\n' >&2
+  fi
+  [ -z "$TMP_SCRIPT" ] || rm -f -- "$TMP_SCRIPT"
+  exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+bootstrap_state starting "正在检查已安装版本"
+if [ ! -e "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ]; then error "未检测到已安装程序，请先执行 install.sh"; fi
+check_installed_version
+bootstrap_state starting "正在获取更新脚本"
+TMP_SCRIPT=$(mktemp)
+if command -v curl >/dev/null; then
+  curl -fsSL --connect-timeout 15 --max-time 60 "$INSTALL_SCRIPT_URL" -o "$TMP_SCRIPT"
+elif command -v wget >/dev/null; then
+  wget -q --timeout=60 --tries=1 -O "$TMP_SCRIPT" "$INSTALL_SCRIPT_URL"
 else
-  write_state "error" 0 0 0 "未找到 curl 或 wget"
-  error "未找到 curl 或 wget，请先安装其中之一"
+  printf '[ERROR] 未找到 curl 或 wget\n' >&2
+  exit 1
 fi
-
-if [ ! -s "$TMP_BIN" ]; then
-  rm -f "$TMP_BIN" 2>/dev/null || true
-  write_state "error" 0 0 "$TOTAL_BYTES" "下载失败：文件为空"
-  error "下载失败：文件为空"
-fi
-
-chmod +x "$TMP_BIN"
-FINAL_DOWNLOADED="$(get_file_size "$TMP_BIN")"
-write_state "downloaded" 100 "$FINAL_DOWNLOADED" "$TOTAL_BYTES" "下载完成"
-
-cp "$BIN_PATH" "$BACKUP_PATH"
-info "已备份旧版本: $BACKUP_PATH" | tee -a "$LOG_PATH"
-
-mv -f "$TMP_BIN" "$BIN_PATH"
-info "已替换可执行文件: $BIN_PATH" | tee -a "$LOG_PATH"
-
-write_state "restarting" 100 "$FINAL_DOWNLOADED" "$TOTAL_BYTES" "正在重启服务"
-info "正在重启服务: ${SERVICE_NAME} ..." | tee -a "$LOG_PATH"
-systemctl daemon-reload 2>/dev/null || true
-systemctl restart "${SERVICE_NAME}"
-
-sleep 2
-if systemctl is-active --quiet "${SERVICE_NAME}"; then
-  write_state "done" 100 "$FINAL_DOWNLOADED" "$TOTAL_BYTES" "更新完成"
-  info "更新完成，服务已启动成功" | tee -a "$LOG_PATH"
-else
-  write_state "done" 100 "$FINAL_DOWNLOADED" "$TOTAL_BYTES" "更新完成，但服务可能未正常启动"
-  warn "更新完成，但服务可能未正常启动，请查看日志: journalctl -u ${SERVICE_NAME} -f"
-fi
-
+bash "$TMP_SCRIPT" --update-only

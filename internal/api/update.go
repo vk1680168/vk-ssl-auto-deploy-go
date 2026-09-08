@@ -7,18 +7,12 @@ import (
 	"os"
 	"runtime"
 	"time"
+	"vk-ssl-auto-deploy-go/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
 
-type updateState struct {
-	Phase           string `json:"phase"`
-	Percent         int    `json:"percent"`
-	BytesDownloaded int64  `json:"bytesDownloaded"`
-	TotalBytes      int64  `json:"totalBytes"`
-	Message         string `json:"message"`
-	UpdatedAt       string `json:"updatedAt"`
-}
+type updateState = service.UpdateState
 
 // GetSystemUpdateState 获取更新进度（由 update.sh 写入 /tmp state 文件）
 func (s *Server) GetSystemUpdateState(c *gin.Context) {
@@ -76,12 +70,14 @@ func (s *Server) CheckSystemUpdate(c *gin.Context) {
 			"code": 500,
 			"msg":  "检查更新失败: " + err.Error(),
 			"data": gin.H{
-				"currentVersion": result.CurrentVersion,
-				"latestVersion":  result.LatestVersion,
-				"hasUpdate":      result.HasUpdate,
-				"checkedAt":      result.CheckedAt,
-				"sourceUrl":      result.SourceURL,
-				"platform":       runtime.GOOS,
+				"currentVersion":    result.CurrentVersion,
+				"latestVersion":     result.LatestVersion,
+				"hasUpdate":         result.HasUpdate,
+				"checkedAt":         result.CheckedAt,
+				"sourceUrl":         result.SourceURL,
+				"platform":          runtime.GOOS,
+				"requiresReinstall": result.RequiresReinstall,
+				"reinstallMessage":  result.ReinstallMessage,
 			},
 		})
 		return
@@ -91,23 +87,34 @@ func (s *Server) CheckSystemUpdate(c *gin.Context) {
 		"code": 0,
 		"msg":  "success",
 		"data": gin.H{
-			"currentVersion": result.CurrentVersion,
-			"latestVersion":  result.LatestVersion,
-			"hasUpdate":      result.HasUpdate,
-			"checkedAt":      result.CheckedAt,
-			"sourceUrl":      result.SourceURL,
-			"platform":       runtime.GOOS,
+			"currentVersion":    result.CurrentVersion,
+			"latestVersion":     result.LatestVersion,
+			"hasUpdate":         result.HasUpdate,
+			"checkedAt":         result.CheckedAt,
+			"sourceUrl":         result.SourceURL,
+			"platform":          runtime.GOOS,
+			"requiresReinstall": result.RequiresReinstall,
+			"reinstallMessage":  result.ReinstallMessage,
 		},
 	})
 }
 
 // ExecuteSystemUpdate 执行系统更新（后台执行更新脚本）
 func (s *Server) ExecuteSystemUpdate(c *gin.Context) {
+	if message := s.updateSvc.ReinstallMessage(); message != "" {
+		c.JSON(http.StatusOK, gin.H{"code": 4003, "msg": message,
+			"data": gin.H{"requiresReinstall": true, "reinstallMessage": message}})
+		return
+	}
 	// 先检查一次更新状态，用于控制“没更新也点了”的情况
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
-	check, _ := s.updateSvc.Check(ctx)
+	check, checkErr := s.updateSvc.Check(ctx)
+	if checkErr != nil {
+		c.JSON(200, gin.H{"code": 500, "msg": "检查更新失败: " + checkErr.Error()})
+		return
+	}
 	if check != nil && !check.HasUpdate {
 		c.JSON(http.StatusOK, gin.H{
 			"code": 4002,
@@ -121,13 +128,12 @@ func (s *Server) ExecuteSystemUpdate(c *gin.Context) {
 		return
 	}
 
-	// 注意：不要在 handler 返回前 cancel 掉 ctx，否则后台更新脚本会立刻被取消（context canceled）
-	rctx, _ := context.WithTimeout(context.Background(), 2*time.Minute)
-	if err := s.updateSvc.StartUpdate(rctx); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code": 4001,
-			"msg":  err.Error(),
-		})
+	// The service launcher returns after the independent worker owns its lock.
+	launchCtx, launchCancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer launchCancel()
+	id, err := s.updateSvc.StartUpdateJob(launchCtx, check.LatestVersion, s.healthAddr, s.config.GetFilePath())
+	if err != nil {
+		c.JSON(200, gin.H{"code": 4001, "msg": err.Error()})
 		return
 	}
 
@@ -135,8 +141,9 @@ func (s *Server) ExecuteSystemUpdate(c *gin.Context) {
 		"code": 0,
 		"msg":  "更新已开始执行（后台运行），服务可能会重启，请稍后刷新页面",
 		"data": gin.H{
-			"command": "curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/update.sh | bash",
+			"taskId":        id,
+			"targetVersion": check.LatestVersion,
+			"command":       "curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/update.sh | bash",
 		},
 	})
 }
-

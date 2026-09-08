@@ -1,203 +1,244 @@
 #!/bin/bash
-set -e
+set -Eeuo pipefail
 
-INSTALL_DIR="/vk-ssl"
+INSTALL_DIR="${VK_SSL_INSTALL_DIR:-/vk-ssl}"
 SERVICE_NAME="vk-ssl-auto-deploy"
 BIN_NAME="vk-ssl-auto-deploy"
-PACKAGE_JSON_URL="https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/package.json"
-VERSION="$(curl -fsSL "$PACKAGE_JSON_URL" 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 | tr -d '\r' | xargs || true)"
-if [ -z "$VERSION" ]; then
-    echo "[ERROR] 无法从 package.json 获取版本号，请检查网络或稍后重试: $PACKAGE_JSON_URL"
-    exit 1
+SERVICE_FILE="${VK_SSL_SERVICE_FILE:-/etc/systemd/system/${SERVICE_NAME}.service}"
+COMMAND_PATH="${VK_SSL_COMMAND_PATH:-/usr/local/bin/vk-ssl}"
+STATE_PATH="${VK_SSL_STATE_PATH:-/tmp/vk-ssl-auto-deploy-update.state.json}"
+LOCK_PATH="${VK_SSL_LOCK_PATH:-/run/lock/vk-ssl-auto-deploy-update.lock}"
+PACKAGE_JSON_URL="${VK_SSL_PACKAGE_JSON_URL:-https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/package.json}"
+RELEASE_BASE="${VK_SSL_RELEASE_BASE:-https://gitee.com/vk168/vk-ssl-auto-deploy-go/releases/download}"
+HEALTH_ADDR="${VK_SSL_HEALTH_ADDR:-http://127.0.0.1:16001}"
+CONFIG_PATH="${VK_SSL_CONFIG_PATH:-${INSTALL_DIR}/config.json}"
+TASK_ID="${VK_SSL_UPDATE_TASK_ID:-$(date +%s)-$$}"
+UPDATE_ONLY=false
+if [ "${1:-}" = "--update-only" ]; then UPDATE_ONLY=true; shift; fi
+[ "$#" -eq 0 ] || { echo "[ERROR] 未知安装参数" >&2; exit 2; }
+
+RED='' GREEN='' YELLOW='' NC=''
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+  RED=$'\033[0;31m'; GREEN=$'\033[0;32m'; YELLOW=$'\033[1;33m'; NC=$'\033[0m'
 fi
-BASE_URL="https://gitee.com/vk168/vk-ssl-auto-deploy-go/releases/download/${VERSION}"
-PORT=16001
+info() { printf '%s[INFO]%s %s\n' "$GREEN" "$NC" "$*" >&2; }
+warn() { printf '%s[WARN]%s %s\n' "$YELLOW" "$NC" "$*" >&2; }
+error() { FAILURE_MESSAGE="$*"; printf '%s[ERROR]%s %s\n' "$RED" "$NC" "$*" >&2; exit 1; }
+[ "$(id -u)" -eq 0 ] || error "请使用 root 用户运行此脚本，例如: sudo bash install.sh"
+[ "$(uname -s)" = Linux ] || error "一键安装仅支持 Linux systemd 环境"
+for dependency in systemctl flock; do command -v "$dependency" >/dev/null || error "未找到 $dependency"; done
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m'
-
-info()  { echo -e "${GREEN}[INFO]${NC} $1"; }
-warn()  { echo -e "${YELLOW}[WARN]${NC} $1"; }
-error() { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
-
-if [ "$(id -u)" -ne 0 ]; then
-    error "请使用 root 用户运行此脚本，例如: sudo bash install.sh"
+mkdir -p "$(dirname "$LOCK_PATH")"
+if [ "${VK_SSL_LOCK_HELD:-0}" != 1 ]; then
+  exec 9>"$LOCK_PATH"
+  flock -n 9 || error "其他安装或更新正在执行，请稍后重试"
 fi
-
-# ========== 检测是否为升级 ==========
+mkdir -p "$INSTALL_DIR" "$(dirname "$STATE_PATH")"
+BIN_PATH="${INSTALL_DIR}/${BIN_NAME}"
 IS_UPGRADE=false
-if [ -f "${INSTALL_DIR}/${BIN_NAME}" ]; then
-    IS_UPGRADE=true
-    info "检测到已有安装，将执行升级流程"
-fi
+if [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; then IS_UPGRADE=true; fi
 
-# ========== 检测 CPU 架构 ==========
+# Keep this offline gate identical in install.sh and update.sh (both support curl | bash).
+auto_update_supported() {
+  local pattern='^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+  [[ "$1" =~ $pattern ]] || return 2
+  local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}" prerelease="${BASH_REMATCH[4]}"
+  if [ "${#major}" -eq 1 ] && [[ "$major" < 3 ]]; then return 1; fi
+  if [ "$major" = 3 ] && [ "$minor" = 0 ] && [ "$patch" = 0 ] && [ -n "$prerelease" ]; then return 1; fi
+  return 0
+}
+check_installed_version() {
+  local output installed pattern='^vk-ssl-auto-deploy-go[[:space:]]+([^[:space:]]+)[[:space:]]+\(built at .+\)$'
+  output=$("$BIN_PATH" -version 2>/dev/null) || error "无法识别当前版本，不支持自动升级。请备份配置和证书，手动卸载旧程序后重新安装。"
+  output="${output%$'\r'}"
+  [[ "$output" =~ $pattern ]] || error "无法识别当前版本，不支持自动升级。请备份配置和证书，手动卸载旧程序后重新安装。"
+  installed="${BASH_REMATCH[1]}"
+  if auto_update_supported "$installed"; then return 0
+  else
+    local result=$?
+    [ "$result" -ne 2 ] || error "无法识别当前版本，不支持自动升级。请备份配置和证书，手动卸载旧程序后重新安装。"
+    error "当前版本为 ${installed}，低于 3.0.0，不支持自动升级。请备份配置和证书，手动卸载旧程序后重新安装。"
+  fi
+}
+
+json_escape() {
+  local value="$1"
+  value="${value//\\/\\\\}"; value="${value//\"/\\\"}"
+  value="${value//$'\n'/\\n}"; value="${value//$'\r'/\\r}"; value="${value//$'\t'/\\t}"
+  printf '%s' "$value"
+}
+write_state() {
+  local phase="$1" percent="$2" downloaded="$3" total="$4" message="$5" temporary
+  temporary=$(mktemp "$(dirname "$STATE_PATH")/.vk-ssl-state.XXXXXX")
+  printf '{"taskId":"%s","phase":"%s","percent":%s,"bytesDownloaded":%s,"totalBytes":%s,"message":"%s","updatedAt":"%s","targetVersion":"%s"}\n' \
+    "$(json_escape "$TASK_ID")" "$phase" "$percent" "$downloaded" "$total" "$(json_escape "$message")" "$(date -Iseconds)" "$(json_escape "${VERSION:-}")" > "$temporary"
+  chmod 644 "$temporary"
+  mv -f "$temporary" "$STATE_PATH"
+}
+TMP_BIN='' HEADERS='' DOWNLOAD_PID='' BACKUP_PATH='' REPLACED=false
+PREVIOUS_ACTIVE=false SUCCESS=false PROGRESS_ACTIVE=false
+TOTAL_BYTES=0 DOWNLOADED=0 LAST_BUCKET=-1 LAST_UNKNOWN=0
+finish_progress() {
+  if [ "$PROGRESS_ACTIVE" = true ]; then printf '\n' >&2; PROGRESS_ACTIVE=false; fi
+}
+health_check() {
+  local attempt
+  for attempt in $(seq 1 30); do
+    if systemctl is-active --quiet "$SERVICE_NAME" &&
+      "$BIN_PATH" cli --config "$CONFIG_PATH" --addr "$HEALTH_ADDR" --timeout 3s status --expect-version "$VERSION" >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+cleanup() {
+  local result=$? message="${FAILURE_MESSAGE:-安装或更新失败，旧程序未被替换}"
+  trap - EXIT INT TERM
+  set +e
+  if [ -n "$DOWNLOAD_PID" ]; then kill "$DOWNLOAD_PID" 2>/dev/null; wait "$DOWNLOAD_PID" 2>/dev/null; fi
+  finish_progress
+  if [ "$SUCCESS" != true ]; then
+    [ "$result" -ne 0 ] || result=1
+    if [ "$REPLACED" = true ] && [ -n "$BACKUP_PATH" ]; then
+      local rollback
+      rollback=$(mktemp "${INSTALL_DIR}/.vk-ssl-rollback.XXXXXX")
+      if cp -p "$BACKUP_PATH" "$rollback" && mv -f "$rollback" "$BIN_PATH"; then
+        if [ "$PREVIOUS_ACTIVE" = true ]; then
+          if systemctl restart "$SERVICE_NAME" && systemctl is-active --quiet "$SERVICE_NAME"; then message="更新失败，已恢复旧程序并重新启动旧服务"
+          else message="更新失败，旧程序已恢复，但旧服务启动失败"; fi
+        else
+          systemctl stop "$SERVICE_NAME" 2>/dev/null
+          message="更新失败，已恢复旧程序及停止状态"
+        fi
+      else message="更新失败，自动回滚失败，请使用备份恢复: $BACKUP_PATH"; fi
+      [ -z "$rollback" ] || rm -f -- "$rollback"
+    elif [ "$REPLACED" = true ]; then message="安装失败，服务未通过检查，请查看服务日志"; fi
+    write_state error 0 "$DOWNLOADED" "$TOTAL_BYTES" "$message"
+    printf '[ERROR] %s\n' "$message" >&2
+  fi
+  [ -z "$TMP_BIN" ] || rm -f -- "$TMP_BIN"
+  [ -z "$HEADERS" ] || rm -f -- "$HEADERS"
+  exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+write_state init 0 0 0 "初始化安装/更新任务"
+if [ "$IS_UPGRADE" = true ]; then
+  check_installed_version
+  info "检测到已有安装，将执行升级流程"
+elif [ "$UPDATE_ONLY" = true ]; then error "未检测到已安装程序，请先执行 install.sh"; fi
+if command -v curl >/dev/null; then DOWNLOADER=curl
+elif command -v wget >/dev/null; then DOWNLOADER=wget
+else error "未找到 curl 或 wget，请先安装其中之一"; fi
+
+fetch_metadata() {
+  if [ "$DOWNLOADER" = curl ]; then curl -fsSL --connect-timeout 15 --max-time 60 "$1"
+  else wget -q --timeout=60 --tries=1 -O - "$1"; fi
+}
+VERSION="${VK_SSL_TARGET_VERSION:-}"
+if [ -z "$VERSION" ]; then
+  METADATA=$(fetch_metadata "$PACKAGE_JSON_URL") || error "无法获取 package.json，请检查网络: $PACKAGE_JSON_URL"
+  VERSION=$(printf '%s' "$METADATA" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 | tr -d '\r')
+fi
+if auto_update_supported "$VERSION"; then :
+else
+  result=$?
+  [ "$result" -ne 2 ] || error "无法获取有效的版本号"
+  error "目标版本低于 3.0.0，请等待 3.0.0 或以上版本发布后重新安装"
+fi
 ARCH=$(uname -m)
 case "$ARCH" in
-    x86_64|amd64)
-        ARCH_SUFFIX="amd64"
-        ;;
-    aarch64|arm64)
-        ARCH_SUFFIX="arm64"
-        ;;
-    *)
-        error "不支持的 CPU 架构: $ARCH（仅支持 amd64 / arm64）"
-        ;;
+  x86_64|amd64) ARCH_SUFFIX=amd64 ;;
+  aarch64|arm64) ARCH_SUFFIX=arm64 ;;
+  *) error "不支持的 CPU 架构: $ARCH（仅支持 amd64 / arm64）" ;;
 esac
 info "检测到 CPU 架构: $ARCH -> $ARCH_SUFFIX"
+DOWNLOAD_URL="${RELEASE_BASE}/${VERSION}/vk-ssl-auto-deploy-linux-${ARCH_SUFFIX}"
 
-DOWNLOAD_URL="${BASE_URL}/vk-ssl-auto-deploy-linux-${ARCH_SUFFIX}"
-
-# ========== 升级：停止旧服务 ==========
-if [ "$IS_UPGRADE" = true ]; then
-    info "正在停止旧服务..."
-    systemctl stop ${SERVICE_NAME} 2>/dev/null || true
-    sleep 1
-fi
-
-# ========== 释放端口 16001 ==========
-get_port_pids() {
-    local pids=""
-    if command -v lsof &>/dev/null; then
-        pids=$(lsof -t -i:"$PORT" 2>/dev/null || true)
-    fi
-    if [ -z "$pids" ]; then
-        pids=$(ss -tlnp "sport = :$PORT" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' || true)
-    fi
-    echo "$pids"
+# Parse only the final GET response, not a redirect or a separate HEAD request.
+get_total() {
+  awk '
+    { sub(/\r$/, ""); line=$0; sub(/^[ \t]+/, "", line) }
+    line ~ /^HTTP\/[0-9.]+ [0-9]+/ { lengthValue=0; split(line,status," "); code=status[2] }
+    tolower(line) ~ /^content-length:[ \t]*[0-9]+$/ {
+      sub(/^[^:]*:[ \t]*/, "", line); lengthValue=line
+    }
+    END { if (code >= 200 && code < 300) print lengthValue+0; else print 0 }
+  ' "$HEADERS"
 }
-
-port_is_free() {
-    local pids
-    pids=$(get_port_pids)
-    [ -z "$pids" ]
-}
-
-stop_service_for_pid() {
-    local pid="$1"
-    local svc=""
-    svc=$(systemctl status "$pid" 2>/dev/null | head -1 | sed -n 's/.*● \([^ ]*\).*/\1/p' || true)
-    if [ -z "$svc" ]; then
-        svc=$(sed -n 's|.*system\.slice/\([^;]*\.service\).*|\1|p' /proc/"$pid"/cgroup 2>/dev/null | head -1 || true)
-    fi
-    if [ -n "$svc" ]; then
-        svc="${svc%.service}.service"
-        if [ "$svc" != "${SERVICE_NAME}.service" ]; then
-            warn "  -> 进程 PID=$pid 由 $svc 守护，正在停止该服务..."
-            systemctl stop "$svc" 2>/dev/null || true
-            systemctl disable "$svc" 2>/dev/null || true
-            return 0
-        fi
-    fi
-    return 1
-}
-
-kill_port() {
-    if port_is_free; then
-        info "端口 $PORT 未被占用"
-        return
-    fi
-
-    warn "端口 $PORT 被占用，正在强制释放..."
-
-    # 第一步：停止本服务（如果正在运行）
-    systemctl stop "${SERVICE_NAME}" 2>/dev/null || true
-    systemctl kill "${SERVICE_NAME}" 2>/dev/null || true
-    sleep 1
-    if port_is_free; then
-        info "端口 $PORT 已释放（停止本服务后）"
-        return
-    fi
-
-    # 第二步：识别并停止守护该进程的其他 systemd 服务
-    local pids
-    pids=$(get_port_pids)
-    for pid in $pids; do
-        stop_service_for_pid "$pid" || true
-    done
-    sleep 1
-    if port_is_free; then
-        info "端口 $PORT 已释放（停止守护服务后）"
-        return
-    fi
-
-    # 第三步：循环 kill，最多重试 5 轮（处理守护进程反复拉起的情况）
-    local attempt=0
-    local max_attempts=5
-    while [ $attempt -lt $max_attempts ]; do
-        attempt=$((attempt + 1))
-        pids=$(get_port_pids)
-        if [ -z "$pids" ]; then
-            info "端口 $PORT 已释放"
-            return
-        fi
-
-        for pid in $pids; do
-            local pname ppid_val
-            pname=$(ps -p "$pid" -o comm= 2>/dev/null || echo "unknown")
-            ppid_val=$(ps -p "$pid" -o ppid= 2>/dev/null | tr -d ' ' || echo "")
-            warn "  -> [第${attempt}轮] 终止进程 PID=$pid ($pname)"
-
-            stop_service_for_pid "$pid" 2>/dev/null || true
-
-            if [ -n "$ppid_val" ] && [ "$ppid_val" -gt 1 ] 2>/dev/null; then
-                local ppname
-                ppname=$(ps -p "$ppid_val" -o comm= 2>/dev/null || echo "unknown")
-                warn "  -> 终止父进程 PID=$ppid_val ($ppname)"
-                kill -9 "$ppid_val" 2>/dev/null || true
-            fi
-
-            kill -15 "$pid" 2>/dev/null || true
-            sleep 1
-            kill -9 "$pid" 2>/dev/null || true
-        done
-        sleep 1
-    done
-
-    # 第四步：最终使用 fuser 兜底（兼容两种语法）
-    if ! port_is_free; then
-        if command -v fuser &>/dev/null; then
-            warn "使用 fuser 强制释放端口 $PORT ..."
-            fuser -k "$PORT/tcp" 2>/dev/null || fuser -k -n tcp "$PORT" 2>/dev/null || true
-            sleep 1
-        fi
-    fi
-
-    if port_is_free; then
-        info "端口 $PORT 已释放"
+file_size() { if [ -f "$1" ]; then wc -c < "$1" | tr -d '[:space:]'; else printf 0; fi; }
+show_progress() {
+  local percent="$1" done="${2:-false}" now message
+  now=$(date +%s)
+  if [ ! -t 2 ] && [ "$done" != true ]; then
+    if [ "$TOTAL_BYTES" -gt 0 ]; then
+      [ $((percent / 10)) -gt "$LAST_BUCKET" ] || return 0
     else
-        warn "端口 $PORT 仍被占用，将继续安装（新服务启动时会再次尝试）"
+      [ $((now - LAST_UNKNOWN)) -ge 5 ] || return 0
     fi
+  fi
+  if [ "$TOTAL_BYTES" -gt 0 ]; then
+    message=$(awk -v p="$percent" -v d="$DOWNLOADED" -v t="$TOTAL_BYTES" 'BEGIN {printf "[INFO] [下载] %3d%%  %.1f MiB / %.1f MiB",p,d/1048576,t/1048576}')
+  elif [ "$done" = true ]; then
+    message=$(awk -v d="$DOWNLOADED" 'BEGIN {printf "[INFO] [下载] 100%%  已下载 %.1f MiB",d/1048576}')
+  else
+    message=$(awk -v d="$DOWNLOADED" 'BEGIN {printf "[INFO] [下载] 大小未知，已下载 %.1f MiB",d/1048576}')
+  fi
+  if [ -t 2 ]; then printf '\r%-90s' "$message" >&2; PROGRESS_ACTIVE=true
+  else printf '%s\n' "$message" >&2; fi
+  LAST_BUCKET=$((percent / 10)); LAST_UNKNOWN="$now"
+  [ "$done" != true ] || finish_progress
 }
-kill_port
 
-# ========== 下载 ==========
-mkdir -p "$INSTALL_DIR"
-BIN_PATH="${INSTALL_DIR}/${BIN_NAME}"
-
-if [ "$IS_UPGRADE" = true ]; then
-    BACKUP_PATH="${BIN_PATH}.bak.$(date +%Y%m%d%H%M%S)"
-    cp "$BIN_PATH" "$BACKUP_PATH"
-    info "已备份旧版本: $BACKUP_PATH"
-fi
-
-info "正在下载 ${DOWNLOAD_URL} ..."
-if command -v curl &>/dev/null; then
-    curl -fSL -o "$BIN_PATH" "$DOWNLOAD_URL"
-elif command -v wget &>/dev/null; then
-    wget -qO "$BIN_PATH" "$DOWNLOAD_URL"
+TMP_BIN=$(mktemp "${INSTALL_DIR}/.vk-ssl-download.XXXXXX")
+HEADERS=$(mktemp "${INSTALL_DIR}/.vk-ssl-headers.XXXXXX")
+info "正在下载新版本 v${VERSION}: ${DOWNLOAD_URL}"
+write_state downloading 0 0 0 "开始下载 v${VERSION}"
+if [ "$DOWNLOADER" = curl ]; then
+  curl -fsSL --connect-timeout 15 --max-time 1800 --dump-header "$HEADERS" -o "$TMP_BIN" "$DOWNLOAD_URL" &
 else
-    error "未找到 curl 或 wget，请先安装其中之一"
+  wget --server-response --timeout=60 --tries=1 -O "$TMP_BIN" "$DOWNLOAD_URL" 2>"$HEADERS" &
 fi
+DOWNLOAD_PID=$!
+while kill -0 "$DOWNLOAD_PID" 2>/dev/null; do
+  TOTAL_BYTES=$(get_total)
+  DOWNLOADED=$(file_size "$TMP_BIN")
+  PERCENT=0
+  if [ "$TOTAL_BYTES" -gt 0 ]; then
+    PERCENT=$((DOWNLOADED * 100 / TOTAL_BYTES))
+    [ "$PERCENT" -lt 100 ] || PERCENT=99
+  fi
+  write_state downloading "$PERCENT" "$DOWNLOADED" "$TOTAL_BYTES" "下载中"
+  show_progress "$PERCENT"
+  sleep 1
+done
+if wait "$DOWNLOAD_PID"; then DOWNLOAD_PID=''; else DOWNLOAD_PID=''; error "下载失败，请检查网络或下载地址"; fi
+TOTAL_BYTES=$(get_total); DOWNLOADED=$(file_size "$TMP_BIN")
+[ "$DOWNLOADED" -gt 0 ] || error "下载失败：文件为空"
+if [ "$TOTAL_BYTES" -gt 0 ] && [ "$DOWNLOADED" -ne "$TOTAL_BYTES" ]; then error "下载失败：文件长度不匹配"; fi
+show_progress 100 true
+write_state downloaded 100 "$DOWNLOADED" "$TOTAL_BYTES" "下载完成，正在检查程序"
+chmod +x "$TMP_BIN"
+BINARY_VERSION=$("$TMP_BIN" -version) || error "下载的程序无法运行"
+case "$BINARY_VERSION" in
+  "vk-ssl-auto-deploy-go ${VERSION} (built at "*) ;;
+  *) error "下载程序版本不符，预期 ${VERSION}，实际: $BINARY_VERSION" ;;
+esac
+info "下载完成，程序版本检查通过"
+if [ "$IS_UPGRADE" = true ]; then
+  systemctl is-active --quiet "$SERVICE_NAME" && PREVIOUS_ACTIVE=true
+  BACKUP_PATH="${BIN_PATH}.bak.$(date +%Y%m%d%H%M%S).$$"
+  cp -p "$BIN_PATH" "$BACKUP_PATH"
+  info "已备份旧版本: $BACKUP_PATH"
+fi
+mv -f "$TMP_BIN" "$BIN_PATH"; TMP_BIN=''; REPLACED=true
+info "已替换可执行文件: $BIN_PATH"
 
-chmod +x "$BIN_PATH"
-info "下载完成: $BIN_PATH"
-
-# ========== 创建 / 更新 systemd 服务 ==========
-info "正在配置 systemd 服务..."
-cat > /etc/systemd/system/${SERVICE_NAME}.service <<EOF
+# Preserve existing custom port/config arguments in the unit.
+if [ ! -f "$SERVICE_FILE" ]; then
+  info "正在配置 systemd 服务..."
+  mkdir -p "$(dirname "$SERVICE_FILE")"
+  cat > "$SERVICE_FILE" <<EOF
 [Unit]
 Description=VK SSL Auto Deploy Service
 After=network.target
@@ -212,39 +253,29 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 EOF
-
+fi
+write_state restarting 100 "$DOWNLOADED" "$TOTAL_BYTES" "正在重启服务"
+info "正在重启服务: ${SERVICE_NAME} ..."
 systemctl daemon-reload
-systemctl enable ${SERVICE_NAME}
-systemctl restart ${SERVICE_NAME}
+systemctl enable "$SERVICE_NAME"
+systemctl restart "$SERVICE_NAME"
+if ! health_check; then error "服务未通过接口检查"; fi
+mkdir -p "$(dirname "$COMMAND_PATH")"
+WRAPPER=$(mktemp "$(dirname "$COMMAND_PATH")/.vk-ssl-command.XXXXXX")
+printf '#!/bin/sh\nexec "%s" cli "$@"\n' "$BIN_PATH" > "$WRAPPER"
+chmod 755 "$WRAPPER"
+mv -f "$WRAPPER" "$COMMAND_PATH"
 
-sleep 2
-if systemctl is-active --quiet ${SERVICE_NAME}; then
-    info "服务启动成功！"
-else
-    warn "服务可能未正常启动，请查看日志: journalctl -u ${SERVICE_NAME} -f"
-fi
-
-# ========== 完成提示 ==========
-echo ""
-if [ "$IS_UPGRADE" = true ]; then
-    echo -e "${GREEN}========================================${NC}"
-    echo -e "${GREEN} 升级完成！${NC}"
-    echo -e "${GREEN}========================================${NC}"
-else
-    echo -e "${GREEN}========================================${NC}"
-    echo -e "${GREEN} 安装完成！${NC}"
-    echo -e "${GREEN}========================================${NC}"
-fi
-echo ""
-echo "  安装目录:  $INSTALL_DIR"
-echo "  可执行文件: $BIN_PATH"
-echo "  服务名称:  $SERVICE_NAME"
-echo "  服务端口:  $PORT"
-echo ""
-echo "  常用命令:"
-echo "    查看状态:  systemctl status ${SERVICE_NAME}"
-echo "    查看日志:  journalctl -u ${SERVICE_NAME} -f"
-echo "    重启服务:  systemctl restart ${SERVICE_NAME}"
-echo "    停止服务:  systemctl stop ${SERVICE_NAME}"
-echo "    卸载服务:  systemctl stop ${SERVICE_NAME} && systemctl disable ${SERVICE_NAME} && rm /etc/systemd/system/${SERVICE_NAME}.service && systemctl daemon-reload"
-echo ""
+write_state done 100 "$DOWNLOADED" "$TOTAL_BYTES" "更新完成，服务已启动成功"
+SUCCESS=true
+info "服务启动成功！"
+printf '\n========================================\n' >&2
+if [ "$IS_UPGRADE" = true ]; then info "升级完成！"; else info "安装完成！"; fi
+printf '========================================\n\n' >&2
+info "安装目录: $INSTALL_DIR"
+info "可执行文件: $BIN_PATH"
+info "服务名称: $SERVICE_NAME"
+info "后台地址: ${HEALTH_ADDR}/admin"
+info "输入 vk-ssl 进入终端管理"
+printf '\n  常用命令:\n    终端管理:  vk-ssl\n    查看状态:  systemctl status %s\n    查看日志:  journalctl -u %s -f\n    重启服务:  systemctl restart %s\n    停止服务:  systemctl stop %s\n\n' "$SERVICE_NAME" "$SERVICE_NAME" "$SERVICE_NAME" "$SERVICE_NAME" >&2
+printf '    卸载服务:  systemctl stop %s && systemctl disable %s && rm /etc/systemd/system/%s.service && systemctl daemon-reload\n\n' "$SERVICE_NAME" "$SERVICE_NAME" "$SERVICE_NAME" >&2

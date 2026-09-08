@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -76,6 +77,7 @@ func (s *Server) TestNginx(c *gin.Context) {
 			"code":   0,
 			"msg":    result.Message,
 			"output": result.Output,
+			"data":   result,
 		})
 	} else {
 		c.JSON(http.StatusOK, gin.H{
@@ -97,6 +99,7 @@ func (s *Server) DetectNginx(c *gin.Context) {
 			"code":      0,
 			"msg":       result.Message,
 			"nginxPath": result.Output,
+			"data":      gin.H{"nginxPath": result.Output},
 		})
 	} else {
 		c.JSON(http.StatusOK, gin.H{
@@ -145,23 +148,28 @@ func (s *Server) DownloadCert(c *gin.Context) {
 	var buf bytes.Buffer
 	zipWriter := zip.NewWriter(&buf)
 
-	// 添加文件到ZIP
-	files := []string{crtFile, keyFile, pemFile}
-	for _, filePath := range files {
+	// Require all three files; never return a successful but incomplete archive.
+	for _, filePath := range []string{crtFile, keyFile, pemFile} {
 		data, err := os.ReadFile(filePath)
-		if err != nil {
-			continue
+		if err != nil || len(data) == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "证书文件不完整或无法读取: " + filepath.Base(filePath)})
+			return
 		}
-
 		w, err := zipWriter.Create(filepath.Base(filePath))
 		if err != nil {
-			continue
+			c.JSON(500, gin.H{"code": 500, "msg": "创建ZIP失败"})
+			return
 		}
-		w.Write(data)
+		if _, err := w.Write(data); err != nil {
+			c.JSON(500, gin.H{"code": 500, "msg": "写入ZIP失败"})
+			return
+		}
 	}
-
-	zipWriter.Close()
-
+	if err := zipWriter.Close(); err != nil {
+		c.JSON(500, gin.H{"code": 500, "msg": "完成ZIP失败"})
+		return
+	}
+	c.Header("Content-Length", strconv.Itoa(buf.Len()))
 	// 设置响应头
 	c.Header("Content-Type", "application/zip")
 	c.Header("Content-Disposition", "attachment; filename=\""+fileName+".zip\"")

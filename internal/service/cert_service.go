@@ -32,6 +32,8 @@ type CertService struct {
 	isRunning bool
 	mu        sync.Mutex
 	lockFile  string
+	tasks     map[string]*CertTask
+	taskOrder []string
 }
 
 // NewCertService 创建证书服务
@@ -60,6 +62,7 @@ type DeployResult struct {
 	Details   []CertDeployInfo `json:"details"`
 	Nginx     *NginxResult     `json:"nginx,omitempty"`
 	Error     string           `json:"error,omitempty"`
+	Callbacks []NginxResult    `json:"callbacks,omitempty"`
 }
 
 // DeployStats 部署统计
@@ -171,8 +174,15 @@ func (s *CertService) acquireLock() bool {
 		"hostname":  getHostname(),
 	}
 	data, _ := json.MarshalIndent(lockData, "", "  ")
-	if err := os.WriteFile(lockPath, data, 0644); err != nil {
+	f, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
 		util.LogError("[文件锁] 获取锁失败: %v", err)
+		return false
+	}
+	_, err = f.Write(data)
+	closeErr := f.Close()
+	if err != nil || closeErr != nil {
+		os.Remove(lockPath)
 		return false
 	}
 
@@ -236,6 +246,12 @@ func (s *CertService) GetCertDir() string {
 
 // SaveCertFiles 保存证书文件
 func (s *CertService) SaveCertFiles(fileName, certContent, keyContent string) error {
+	if fileName == "" || strings.Contains(fileName, "..") || strings.ContainsAny(fileName, "/\\") {
+		return fmt.Errorf("非法证书文件名")
+	}
+	if strings.TrimSpace(certContent) == "" || strings.TrimSpace(keyContent) == "" {
+		return fmt.Errorf("证书或私钥内容为空")
+	}
 	certDir := s.GetCertDir()
 
 	// 确保目录存在
@@ -334,44 +350,30 @@ func (s *CertService) GetLocalCerts() ([]LocalCertInfo, error) {
 
 // ExecuteDeployTask 执行证书自动部署任务
 func (s *CertService) ExecuteDeployTask() *DeployResult {
-	s.mu.Lock()
-	if s.isRunning {
-		s.mu.Unlock()
-		return &DeployResult{
-			Success: false,
-			Message: "任务正在执行中",
-		}
+	id, err := s.beginTask()
+	if err != nil {
+		return &DeployResult{Message: err.Error()}
 	}
+	return s.runDeployTask(id)
+}
 
-	// 尝试获取文件锁
-	if !s.acquireLock() {
-		s.mu.Unlock()
-		return &DeployResult{
-			Success: false,
-			Message: "无法获取文件锁，其他实例正在执行",
-		}
-	}
-
-	s.isRunning = true
-	s.mu.Unlock()
-
+func (s *CertService) runDeployTask(id string) (result *DeployResult) {
 	startTime := time.Now()
 	util.LogInfo("────────────────────────────────────────────────────────────")
 	util.LogInfo("\n[任务开始] %s\n", startTime.Format("2006-01-02 15:04:05"))
 	util.LogInfo("────────────────────────────────────────────────────────────")
 
-	result := &DeployResult{
+	result = &DeployResult{
 		StartTime: startTime,
 		Stats:     DeployStats{},
 		Details:   []CertDeployInfo{},
 	}
 
 	defer func() {
-		s.mu.Lock()
-		s.isRunning = false
-		s.mu.Unlock()
-		s.releaseLock()
-
+		if recovered := recover(); recovered != nil {
+			result.Success = false
+			result.Message = fmt.Sprintf("任务异常: %v", recovered)
+		}
 		result.EndTime = time.Now()
 		result.Duration = int(result.EndTime.Sub(result.StartTime).Seconds())
 
@@ -379,6 +381,7 @@ func (s *CertService) ExecuteDeployTask() *DeployResult {
 		util.LogInfo("\n[任务结束] %s", result.EndTime.Format("2006-01-02 15:04:05"))
 		util.LogInfo("[任务耗时] %d 秒\n", result.Duration)
 		util.LogInfo("────────────────────────────────────────────────────────────")
+		s.finishTask(id, result)
 	}()
 
 	// 步骤1：获取证书列表
@@ -406,6 +409,7 @@ func (s *CertService) ExecuteDeployTask() *DeployResult {
 	}
 
 	// 步骤2：检查本地证书，筛选需要更新的证书
+	s.updateTask(id, "checking", result.Stats)
 	util.LogInfo("[步骤2] 检查本地证书有效期...")
 	type certStatus struct {
 		cert          client.CertItem
@@ -493,8 +497,10 @@ func (s *CertService) ExecuteDeployTask() *DeployResult {
 	}
 
 	util.LogInfo("[步骤3] 共分 %d 批下载", len(batches))
+	s.updateTask(id, "downloading", result.Stats)
 
 	for batchIndex, batch := range batches {
+		batchSuccessBefore, batchFailedBefore := result.Stats.DownloadedCerts, result.Stats.FailedCerts
 		util.LogInfo("\n[批次 %d/%d] 下载 %d 个证书...", batchIndex+1, len(batches), len(batch))
 
 		certIDs := make([]string, len(batch))
@@ -502,66 +508,67 @@ func (s *CertService) ExecuteDeployTask() *DeployResult {
 			certIDs[i] = cert.ID
 		}
 
-		downloadResp, err := s.apiClient.DownloadCerts(certIDs)
-		if err != nil {
-			util.LogError("[批次 %d/%d] 下载失败: %v", batchIndex+1, len(batches), err)
-			result.Stats.FailedCerts += len(batch)
-
-			for _, cert := range batch {
-				for i, detail := range result.Details {
-					if detail.CertID == cert.ID {
-						result.Details[i].Error = err.Error()
-						break
+		downloadResp, downloadErr := s.apiClient.DownloadCerts(certIDs)
+		returned := make(map[string]client.DownloadCert)
+		duplicates := make(map[string]bool)
+		if downloadErr == nil {
+			if downloadResp == nil {
+				downloadErr = fmt.Errorf("下载响应为空")
+			} else if downloadResp.Code != 0 {
+				downloadErr = fmt.Errorf("%s", downloadResp.Msg)
+			} else {
+				for _, cert := range downloadResp.Data.Certs {
+					if _, exists := returned[cert.ID]; exists {
+						duplicates[cert.ID] = true
 					}
+					returned[cert.ID] = cert
 				}
 			}
-			continue
 		}
-
-		if downloadResp.Code != 0 {
-			util.LogError("[批次 %d/%d] 下载失败: %s", batchIndex+1, len(batches), downloadResp.Msg)
-			result.Stats.FailedCerts += len(batch)
-			continue
-		}
-
-		util.LogSuccess("[批次 %d/%d] 成功下载 %d 个证书", batchIndex+1, len(batches), len(downloadResp.Data.Certs))
-
-		// 保存证书文件
-		for _, certData := range downloadResp.Data.Certs {
-			fileName := GenerateFileName(certData.Domains)
-
-			if err := s.SaveCertFiles(fileName, certData.CertData.Pem, certData.CertData.Key); err != nil {
-				util.LogError("[保存失败] 证书ID: %s - %v", certData.ID, err)
+		for _, requested := range batch {
+			err := downloadErr
+			cert, exists := returned[requested.ID]
+			if err == nil && (!exists || duplicates[requested.ID]) {
+				err = fmt.Errorf("响应缺少证书或重复返回证书ID: %s", requested.ID)
+			}
+			fileName := GenerateFileName(requested.Domains)
+			if err == nil {
+				err = s.SaveCertFiles(fileName, cert.CertData.Pem, cert.CertData.Key)
+			}
+			if err != nil {
 				result.Stats.FailedCerts++
-
-				for i, detail := range result.Details {
-					if detail.CertID == certData.ID {
-						result.Details[i].Error = err.Error()
-						break
-					}
-				}
+				util.LogError("[下载/保存失败] %s - %v", fileName, err)
 			} else {
 				result.Stats.DownloadedCerts++
-
-				for i, detail := range result.Details {
-					if detail.CertID == certData.ID {
-						result.Details[i].Success = true
-						result.Details[i].SavedFiles = []string{
-							fileName + ".crt",
-							fileName + ".key",
-							fileName + ".pem",
-						}
-						break
-					}
-				}
 			}
+			for i := range result.Details {
+				if result.Details[i].CertID != requested.ID {
+					continue
+				}
+				result.Details[i].Success = err == nil
+				if err != nil {
+					result.Details[i].Error = err.Error()
+				} else {
+					result.Details[i].SavedFiles = []string{fileName + ".crt", fileName + ".key", fileName + ".pem"}
+				}
+				break
+			}
+			s.updateTask(id, "downloading", result.Stats)
 		}
+		if failed := result.Stats.FailedCerts - batchFailedBefore; failed > 0 {
+			util.LogWarning("[批次 %d/%d] 成功下载 %d 个证书，失败 %d 个", batchIndex+1, len(batches), result.Stats.DownloadedCerts-batchSuccessBefore, failed)
+		} else {
+			util.LogSuccess("[批次 %d/%d] 成功下载 %d 个证书", batchIndex+1, len(batches), result.Stats.DownloadedCerts-batchSuccessBefore)
+		}
+		processed := result.Stats.DownloadedCerts + result.Stats.FailedCerts
+		util.LogInfo("[证书处理] %d%%（已处理 %d/%d，成功 %d，失败 %d）", processed*100/result.Stats.NeedUpdateCerts, processed, result.Stats.NeedUpdateCerts, result.Stats.DownloadedCerts, result.Stats.FailedCerts)
 	}
 
 	util.LogSuccess("\n[步骤3] 证书下载完成 - 成功: %d, 失败: %d\n",
 		result.Stats.DownloadedCerts, result.Stats.FailedCerts)
 
 	// 步骤4：重载Nginx
+	s.updateTask(id, "deploying", result.Stats)
 	if result.Stats.DownloadedCerts > 0 {
 		util.LogInfo("[步骤4] 重载Nginx配置...")
 		nginxResult := s.nginxService.Reload()
@@ -577,11 +584,22 @@ func (s *CertService) ExecuteDeployTask() *DeployResult {
 		}
 
 		// 执行回调命令
-		s.nginxService.ExecuteCallbackCommands()
+		result.Callbacks = s.nginxService.ExecuteCallbackCommands()
 	}
 
-	result.Success = true
-	result.Message = fmt.Sprintf("任务完成 - 成功更新 %d 个证书", result.Stats.DownloadedCerts)
+	result.Success = result.Stats.FailedCerts == 0
+	if result.Nginx != nil && result.Nginx.Code != NginxCodeSkipped && !result.Nginx.Success {
+		result.Success = false
+	}
+	for _, callback := range result.Callbacks {
+		if !callback.Success {
+			result.Success = false
+		}
+	}
+	result.Message = fmt.Sprintf("任务完成 - 成功更新 %d 个证书，失败 %d 个", result.Stats.DownloadedCerts, result.Stats.FailedCerts)
+	if !result.Success {
+		result.Message += "；存在失败，请检查下载、Nginx或回调日志"
+	}
 
 	return result
 }

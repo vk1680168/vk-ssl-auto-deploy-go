@@ -3,8 +3,6 @@ package api
 import (
 	"net/http"
 
-	"vk-ssl-auto-deploy-go/internal/util"
-
 	"github.com/gin-gonic/gin"
 )
 
@@ -17,6 +15,7 @@ func (s *Server) GetStatus(c *gin.Context) {
 		"msg":  "success",
 		"data": gin.H{
 			"isRunning": isRunning,
+			"version":   s.updateSvc.CurrentVersion(),
 		},
 	})
 }
@@ -34,31 +33,21 @@ func (s *Server) GetScheduleInfo(c *gin.Context) {
 
 // ExecuteDeployTask 手动执行部署任务
 func (s *Server) ExecuteDeployTask(c *gin.Context) {
-	// 检查是否已在运行
-	if s.certService.IsRunning() {
-		c.JSON(http.StatusOK, gin.H{
-			"code": 4001,
-			"msg":  "任务正在执行中，请稍后再试",
-			"data": nil,
-		})
+	id, err := s.certService.StartDeployTask()
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"code": 4001, "msg": err.Error(), "data": nil})
 		return
 	}
+	c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "任务已开始执行", "data": gin.H{"taskId": id}})
+}
 
-	// 异步执行任务
-	go func() {
-		result := s.certService.ExecuteDeployTask()
-		if result.Success {
-			util.LogSuccess("[手动任务] 执行完成: %s", result.Message)
-		} else {
-			util.LogError("[手动任务] 执行失败: %s", result.Message)
-		}
-	}()
-
-	c.JSON(http.StatusOK, gin.H{
-		"code": 0,
-		"msg":  "任务已开始执行",
-		"data": nil,
-	})
+func (s *Server) GetCertTask(c *gin.Context) {
+	task, ok := s.certService.GetTask(c.Param("id"))
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "任务不存在或后台已重启，结果无法确认"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": task})
 }
 
 // TestCallback 测试回调功能

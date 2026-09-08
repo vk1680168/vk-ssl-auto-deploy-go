@@ -1514,7 +1514,12 @@
             const hasUpdate = !!result.data.hasUpdate;
             const currentVersion = result.data.currentVersion || '未知';
             versionText.textContent = `当前版本：v${currentVersion}`;
-            if (hasUpdate) {
+            if (result.data.requiresReinstall) {
+              btn.disabled = false;
+              btnLabel.textContent = '需手动重装';
+              btn.title = result.data.reinstallMessage;
+              addLog('[系统更新] ' + result.data.reinstallMessage, 'warning');
+            } else if (hasUpdate) {
               btn.style.display = 'inline-flex';
               btn.disabled = false;
               btnLabel.textContent = '更新系统';
@@ -1556,6 +1561,10 @@
       }
 
       async function executeSystemUpdate() {
+        if (systemUpdateInfo?.requiresReinstall) {
+          showAlert('需手动重装', systemUpdateInfo.reinstallMessage, 'warning');
+          return;
+        }
         const btn = document.getElementById('systemUpdateBtn');
         const btnLabel = document.getElementById('systemUpdateBtnLabel');
         const dot = document.getElementById('systemUpdateDot');
@@ -1582,7 +1591,16 @@
 
           if (result.code === 0) {
             addLog('[系统更新] ' + (result.msg || '更新已开始执行'), 'success');
-            showUpdateProgressDialog(result.msg || '更新已开始执行，服务可能会重启，请稍后刷新页面');
+            showUpdateProgressDialog(result.msg || '更新已开始执行，服务可能会重启，请稍后刷新页面', result.data?.taskId, result.data?.targetVersion);
+          } else if (result.code === 4003) {
+            systemUpdateInfo = { ...systemUpdateInfo, requiresReinstall: true, reinstallMessage: result.msg };
+            addLog('[系统更新] ' + result.msg, 'warning');
+            showAlert('需手动重装', result.msg, 'warning');
+            if (btn && btnLabel) {
+              btnLabel.textContent = '需手动重装';
+              btn.disabled = false;
+              btn.title = result.msg;
+            }
           } else {
             addLog('[系统更新] 更新失败: ' + (result.msg || 'unknown'), 'error');
             showAlert('更新失败', result.msg || '更新失败', 'error');
@@ -1618,13 +1636,14 @@
         return `${val.toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
       }
 
-      function showUpdateProgressDialog(message) {
+      function showUpdateProgressDialog(message, taskId, targetVersion) {
+        const expectedVersion = targetVersion || systemUpdateInfo?.latestVersion || '';
         const dialog = document.getElementById('customDialog');
         const dialogTitle = document.getElementById('dialogTitleText');
         const dialogMessage = document.getElementById('dialogMessage');
         const dialogButtons = document.getElementById('dialogButtons');
         const dialogIcon = document.getElementById('dialogIcon');
-        const targetVersionLabel = systemUpdateInfo?.latestVersion ? `版本 ${systemUpdateInfo.latestVersion}` : '新版本';
+        const targetVersionLabel = expectedVersion ? `版本 ${expectedVersion}` : '新版本';
 
         dialogIcon.textContent = '⟳';
         dialogTitle.textContent = '系统更新中';
@@ -1641,6 +1660,8 @@
         let consecutivePollErrors = 0;
         let hasDisconnectedAfterUpdate = false;
         let isUpdateSuccessful = false;
+        let isUpdateFailed = false;
+        let polling = false;
 
         const clearTimers = () => {
           if (countdownTimer) {
@@ -1700,7 +1721,7 @@
           let extra = '';
           if (phase === 'downloading' || phase === 'downloaded') {
             title = `${targetVersionLabel} 下载中`;
-            extra += `\n\n下载进度：${percent}%`;
+            extra += total > 0 || phase === 'downloaded' ? `\n\n下载进度：${percent}%` : '\n\n下载进度：大小未知';
             if (total > 0) {
               extra += `（${formatBytes(downloaded)} / ${formatBytes(total)}）`;
             } else if (downloaded > 0) {
@@ -1725,12 +1746,12 @@
           }
 
           dialogTitle.textContent = title;
-          dialogMessage.textContent = `${msg}${extra}\n\n更新期间弹窗不可关闭，请耐心等待。`;
+          dialogMessage.textContent = `${msg}${extra}${phase === 'error' ? '' : '\n\n更新期间请耐心等待。'}`;
         };
 
         render(null);
         // 先给用户一个立即可见的“下载中”状态，避免空白弹窗
-        lastState = { phase: 'downloading', percent: 0, message: message || '开始下载…' };
+        lastState = { phase: 'starting', percent: 0, message: message || '开始下载…' };
         render(lastState);
 
         systemUpdateDialogController = {
@@ -1743,37 +1764,48 @@
             render(lastState);
           },
           markReconnected() {
-            if (!hasDisconnectedAfterUpdate) return;
-            markUpdateSuccess();
+            // Reconnection alone does not prove success: rollback reconnects too.
+            poll();
           },
           cleanup,
         };
 
+        const failUpdate = (msg) => {
+          isUpdateFailed = true;
+          clearTimers();
+          lastState = { phase: 'error', message: msg };
+          render(lastState);
+          dialogIcon.textContent = '!';
+          const close = document.createElement('button');
+          close.textContent = '关闭';
+          close.onclick = () => { cleanup(); dialog.classList.remove('show'); checkSystemUpdate(); };
+          dialogButtons.replaceChildren(close);
+          addLog('[系统更新] ' + msg, 'error');
+        };
         const poll = async () => {
-          if (isUpdateSuccessful) return;
+          if (isUpdateSuccessful || isUpdateFailed || polling) return;
+          if (Date.now() - startedAt > 30 * 60 * 1000) { failUpdate('更新等待超时，结果无法确认，请查看更新日志'); return; }
+          polling = true;
           try {
             const response = await authenticatedFetch('/admin/api/system/update/state');
             const result = await response.json();
             const st = result?.data?.hasState ? result.data.state : null;
+            if (!st || (taskId && st.taskId !== taskId)) return;
             lastState = st;
             consecutivePollErrors = 0;
-
             render(st);
+            if (st.phase === 'error') { failUpdate(st.message || '更新失败'); return; }
+            if (st.phase === 'done') {
+              const status = await (await authenticatedFetch('/api/cert/status')).json();
+              if (status.code === 0 && String(status.data?.version || '').replace(/^v/, '') === String(expectedVersion).replace(/^v/, '')) markUpdateSuccess();
+            }
           } catch (e) {
             consecutivePollErrors += 1;
-            if (hasDisconnectedAfterUpdate) {
-              lastState = { phase: 'restarting', message: '服务正在重启，请稍候…' };
-              render(lastState);
-            } else {
-              const elapsed = Date.now() - startedAt;
-              if (elapsed > 5000 || consecutivePollErrors >= 3) {
-                lastState = { phase: 'restarting', message: '服务可能正在重启，请稍候…' };
-                render(lastState);
-              } else {
-                lastState = { phase: 'starting', message: '正在启动更新任务，请稍候…' };
-                render(lastState);
-              }
+            if (hasDisconnectedAfterUpdate || consecutivePollErrors >= 3) {
+              render({ phase: 'restarting', message: '等待后台恢复连接并核对更新结果…' });
             }
+          } finally {
+            polling = false;
           }
         };
 
@@ -2075,6 +2107,41 @@
         container.innerHTML = html;
       }
 
+      // Content-Length describes the bytes received only when content encoding
+      // is absent; otherwise use an unknown total rather than a false percentage.
+      async function readDownloadBlob(response, onProgress) {
+        const encoded = response.headers.get('Content-Encoding');
+        const total = encoded && encoded !== 'identity' ? 0 : Number(response.headers.get('Content-Length') || 0);
+        onProgress(0, total, false);
+        if (!response.body?.getReader) {
+          const blob = await response.blob();
+          if (total > 0 && blob.size !== total) throw new Error('下载长度不匹配');
+          onProgress(blob.size, total, true);
+          return blob;
+        }
+        const reader = response.body.getReader();
+        const chunks = [];
+        let downloaded = 0;
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            chunks.push(value);
+            downloaded += value.byteLength;
+            onProgress(downloaded, total, false);
+          }
+          if (total > 0 && downloaded !== total) throw new Error('下载长度不匹配');
+          const blob = new Blob(chunks, { type: 'application/zip' });
+          onProgress(downloaded, total, true);
+          return blob;
+        } catch (error) {
+          await reader.cancel().catch(() => {});
+          throw error;
+        } finally {
+          reader.releaseLock();
+        }
+      }
+
       async function downloadCert(fileName) {
         try {
           addLog('开始下载证书: ' + fileName, 'info');
@@ -2108,7 +2175,14 @@
             }
           }
 
-          const blob = await response.blob();
+          let lastBucket = -1;
+          const blob = await readDownloadBlob(response, (downloaded, total, done) => {
+            const percent = done ? 100 : (total > 0 ? Math.min(99, Math.floor(downloaded * 100 / total)) : null);
+            const bucket = percent === null ? 0 : Math.floor(percent / 10);
+            if (!done && bucket <= lastBucket) return;
+            lastBucket = bucket;
+            addLog('[下载] ' + fileName + ' ' + (percent === null ? '大小未知' : percent + '%') + '（已下载 ' + formatBytes(downloaded) + (total > 0 ? ' / ' + formatBytes(total) : '') + '）', 'info');
+          });
           const url = window.URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;

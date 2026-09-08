@@ -4,12 +4,15 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 
 	"vk-ssl-auto-deploy-go/internal/api"
+	"vk-ssl-auto-deploy-go/internal/cli"
 	"vk-ssl-auto-deploy-go/internal/config"
 	"vk-ssl-auto-deploy-go/internal/service"
 	"vk-ssl-auto-deploy-go/web"
@@ -21,6 +24,9 @@ var (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "cli" {
+		os.Exit(cli.Run(os.Args[2:], Version))
+	}
 	// 命令行参数
 	port := flag.Int("port", 16001, "服务端口")
 	host := flag.String("host", "0.0.0.0", "监听地址")
@@ -69,10 +75,18 @@ func main() {
 
 	// 创建HTTP服务器
 	server := api.NewServer(cfg, certService, scheduler, web.WebFS, Version)
+	localHost := *host
+	if localHost == "0.0.0.0" || localHost == "" {
+		localHost = "127.0.0.1"
+	}
+	if localHost == "::" {
+		localHost = "::1"
+	}
+	server.SetHealthAddr("http://" + net.JoinHostPort(localHost, strconv.Itoa(*port)))
 	router := server.SetupRouter()
 
 	// 打印启动信息
-	addr := fmt.Sprintf("%s:%d", *host, *port)
+	addr := net.JoinHostPort(*host, strconv.Itoa(*port))
 	log.Println("────────────────────────────────────────────────────────────")
 	log.Printf("  管理后台地址: http://%s/admin", addr)
 	log.Printf("  管理后台口令: %s", cfg.GetPassword())

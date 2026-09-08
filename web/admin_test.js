@@ -121,3 +121,147 @@ for (const detected of [true, false]) {
     assert.equal(request.body.servers.length, 2);
   });
 }
+
+function downloadFixture(chunks, total, fail = false) {
+  let index = 0;
+  const state = { canceled: false, released: false };
+  return {
+    state,
+    headers: { get(name) { return name === 'Content-Length' ? String(total || '') : null; } },
+    body: { getReader() { return {
+      async read() { if (fail) throw new Error('network failed'); return index < chunks.length ? { value: new Uint8Array(chunks[index++]), done: false } : { done: true }; },
+      async cancel() { state.canceled = true; },
+      releaseLock() { state.released = true; },
+    }; } },
+  };
+}
+
+test('ZIP download reports real bytes and completes after the stream', async () => {
+  const { context } = loadAdmin();
+  context.Blob = Blob;
+  const updates = [];
+  const fixture = downloadFixture([[1, 2], [3, 4]], 4);
+  const blob = await context.readDownloadBlob(fixture, (...args) => updates.push(args));
+  assert.equal(blob.size, 4);
+  assert.deepEqual(updates, [[0, 4, false], [2, 4, false], [4, 4, false], [4, 4, true]]);
+  assert.equal(fixture.state.released, true);
+});
+
+test('ZIP unknown size never invents a total', async () => {
+  const { context } = loadAdmin();
+  context.Blob = Blob;
+  const updates = [];
+  await context.readDownloadBlob(downloadFixture([[1, 2]], 0), (...args) => updates.push(args));
+  assert.ok(updates.every((update) => update[1] === 0));
+  assert.deepEqual(updates.at(-1), [2, 0, true]);
+});
+
+for (const scenario of [{ total: 9, fail: false }, { total: 2, fail: true }]) {
+  test('ZIP failed transfer does not report completion: ' + JSON.stringify(scenario), async () => {
+    const { context } = loadAdmin();
+    context.Blob = Blob;
+    const fixture = downloadFixture([[1, 2]], scenario.total, scenario.fail);
+    const updates = [];
+    await assert.rejects(context.readDownloadBlob(fixture, (...args) => updates.push(args)));
+    assert.ok(updates.every((update) => !update[2]));
+    assert.equal(fixture.state.released, true);
+    assert.equal(fixture.state.canceled, true);
+  });
+}
+
+function updateDialogFixture() {
+  const { context, elements } = loadAdmin();
+  context.setInterval = () => 1;
+  context.clearInterval = () => {};
+  context.addLog = () => {};
+  for (const id of ['customDialog', 'dialogTitleText', 'dialogMessage', 'dialogButtons', 'dialogIcon']) {
+    context.document.getElementById(id);
+    elements.get(id).classList = { add() {}, remove() {} };
+    elements.get(id).replaceChildren = (...children) => { elements.get(id).children = children; };
+  }
+  vm.runInContext("systemUpdateInfo = { latestVersion: '9.9.9' }", context);
+  let state = { taskId: 'job', phase: 'restarting', message: 'restarting' };
+  let version = '8.8.8';
+  context.authenticatedFetch = async (url) => ({ json: async () => url.endsWith('/state') ? { code: 0, data: { hasState: true, state } } : { code: 0, data: { version } } });
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  return { context, elements, tick, setState(value) { state = value; }, setVersion(value) { version = value; } };
+}
+
+test('upgrade requires this job done and the expected running version', async () => {
+  const f = updateDialogFixture();
+  f.context.showUpdateProgressDialog('starting', 'job');
+  await f.tick();
+  const controller = vm.runInContext('systemUpdateDialogController', f.context);
+  controller.markDisconnected();
+  controller.markReconnected();
+  await f.tick();
+  assert.notEqual(f.elements.get('dialogTitleText').textContent, '更新成功');
+  f.setState({ taskId: 'stale-job', phase: 'done' });
+  f.setVersion('9.9.9');
+  controller.markReconnected();
+  await f.tick();
+  assert.notEqual(f.elements.get('dialogTitleText').textContent, '更新成功');
+  f.setState({ taskId: 'job', phase: 'done' });
+  f.setVersion('8.8.8');
+  controller.markReconnected();
+  await f.tick();
+  assert.notEqual(f.elements.get('dialogTitleText').textContent, '更新成功');
+  f.setVersion('9.9.9');
+  controller.markReconnected();
+  await f.tick();
+  assert.equal(f.elements.get('dialogTitleText').textContent, '更新成功');
+});
+
+test('rollback is a visible failure with a close action', async () => {
+  const f = updateDialogFixture();
+  f.setState({ taskId: 'job', phase: 'error', message: '已恢复旧程序' });
+  f.context.showUpdateProgressDialog('starting', 'job');
+  await f.tick();
+  assert.equal(f.elements.get('dialogTitleText').textContent, '更新失败');
+  assert.ok(f.elements.get('dialogMessage').textContent.includes('已恢复旧程序'));
+  assert.equal(f.elements.get('dialogButtons').children[0].textContent, '关闭');
+});
+
+function legacyUpdateFixture() {
+  const f = loadAdmin();
+  for (const id of ['systemUpdateBtn', 'systemUpdateBtnLabel', 'systemUpdateDot', 'currentVersionText']) {
+    f.context.document.getElementById(id).style = {};
+  }
+  f.context.addLog = () => {};
+  f.alerts = [];
+  f.context.showAlert = (...args) => f.alerts.push(args);
+  f.context.showUpdateProgressDialog = () => assert.fail('reinstall must not open progress');
+  return f;
+}
+
+test('legacy check explains reinstall without submitting or asking to upgrade', async () => {
+  const f = legacyUpdateFixture();
+  let requests = 0;
+  f.context.authenticatedFetch = async () => {
+    requests++;
+    return { json: async () => ({ code: 0, data: { currentVersion: '2.6.0', hasUpdate: false, requiresReinstall: true, reinstallMessage: '请手动卸载旧程序后重新安装' } }) };
+  };
+  f.context.showConfirm = () => assert.fail('reinstall must not ask to upgrade');
+  await f.context.checkSystemUpdate();
+  assert.equal(f.elements.get('systemUpdateBtnLabel').textContent, '需手动重装');
+  assert.equal(f.elements.get('systemUpdateBtn').disabled, false);
+  await f.context.executeSystemUpdate();
+  assert.equal(requests, 1);
+  assert.equal(f.alerts[0][0], '需手动重装');
+  assert.ok(f.alerts[0][1].includes('手动卸载'));
+});
+
+test('execute rejection 4003 replaces stale update information with reinstall guidance', async () => {
+  const f = legacyUpdateFixture();
+  f.context.showConfirm = async () => true;
+  let requests = 0;
+  f.context.authenticatedFetch = async () => {
+    requests++;
+    return { json: async () => ({ code: 4003, msg: '请手动卸载旧程序后重新安装' }) };
+  };
+  await f.context.executeSystemUpdate();
+  assert.equal(f.elements.get('systemUpdateBtnLabel').textContent, '需手动重装');
+  await f.context.executeSystemUpdate();
+  assert.equal(requests, 1);
+  assert.equal(f.alerts.length, 2);
+});

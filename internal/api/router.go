@@ -21,6 +21,7 @@ type Server struct {
 	wsHub       *WebSocketHub
 	webFS       embed.FS
 	updateSvc   *service.UpdateService
+	healthAddr  string
 }
 
 // NewServer 创建新的HTTP服务器
@@ -32,6 +33,7 @@ func NewServer(cfg *config.Config, certSvc *service.CertService, sched *service.
 		wsHub:       NewWebSocketHub(),
 		webFS:       webFS,
 		updateSvc:   service.NewUpdateService(currentVersion),
+		healthAddr:  "http://127.0.0.1:16001",
 	}
 }
 
@@ -86,6 +88,9 @@ func (s *Server) SetupRouter() *gin.Engine {
 	// 管理 API 路由组
 	adminAPI := r.Group("/admin/api")
 	{
+		adminAPI.POST("/cert/tasks", s.AuthMiddleware(), s.ExecuteDeployTask)
+		adminAPI.GET("/cert/tasks/:id", s.AuthMiddleware(), s.GetCertTask)
+		adminAPI.GET("/logs/ws", s.AuthMiddleware(), func(c *gin.Context) { s.HandleWebSocket(c.Writer, c.Request) })
 		adminAPI.POST("/verify-password", s.VerifyPassword)
 		adminAPI.GET("/config", s.AuthMiddleware(), s.GetConfig)
 		adminAPI.POST("/config", s.AuthMiddleware(), s.SaveConfig)
@@ -105,3 +110,5 @@ func (s *Server) SetupRouter() *gin.Engine {
 
 	return r
 }
+
+func (s *Server) SetHealthAddr(addr string) { s.healthAddr = addr }

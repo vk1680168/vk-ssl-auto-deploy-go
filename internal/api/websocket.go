@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"vk-ssl-auto-deploy-go/internal/util"
@@ -43,6 +44,12 @@ func (h *WebSocketHub) Run() {
 		select {
 		case client := <-h.register:
 			h.mu.Lock()
+			client.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			if err := client.WriteJSON(map[string]string{"type": "success", "message": "服务器 连接成功"}); err != nil {
+				client.Close()
+				h.mu.Unlock()
+				continue
+			}
 			h.clients[client] = true
 			h.mu.Unlock()
 			log.Printf("[WebSocket] 新客户端连接，当前连接数: %d", len(h.clients))
@@ -57,15 +64,16 @@ func (h *WebSocketHub) Run() {
 			log.Printf("[WebSocket] 客户端断开，当前连接数: %d", len(h.clients))
 
 		case message := <-h.broadcast:
-			h.mu.RLock()
+			h.mu.Lock()
 			for client := range h.clients {
+				client.SetWriteDeadline(time.Now().Add(2 * time.Second))
 				err := client.WriteMessage(websocket.TextMessage, message)
 				if err != nil {
 					client.Close()
 					delete(h.clients, client)
 				}
 			}
-			h.mu.RUnlock()
+			h.mu.Unlock()
 		}
 	}
 }
@@ -97,13 +105,6 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.wsHub.register <- conn
-
-	// 发送欢迎消息
-	welcome, _ := json.Marshal(map[string]string{
-		"type":    "success",
-		"message": "服务器 连接成功",
-	})
-	conn.WriteMessage(websocket.TextMessage, welcome)
 
 	// 保持连接并处理消息
 	go func() {

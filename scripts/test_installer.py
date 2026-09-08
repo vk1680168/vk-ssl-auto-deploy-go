@@ -1,0 +1,323 @@
+"""Installer integration tests: local HTTP fixture, isolated files, fake systemd.
+
+Run: python scripts/test_installer.py --bash /path/to/bash
+The wget case uses a curl-backed transport shim when wget is unavailable.
+"""
+import argparse
+import http.server
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser()
+parser.add_argument("--bash", default=shutil.which("bash"))
+args, remaining = parser.parse_known_args()
+if not args.bash:
+    parser.error("bash not found; pass --bash")
+BASH = str(Path(args.bash).resolve())
+
+
+def posix(path):
+    value = str(path).replace("\\", "/")
+    if os.name == "nt" and len(value) > 1 and value[1] == ":":
+        return "/" + value[0].lower() + value[2:]
+    return value
+
+
+REAL_CURL = subprocess.check_output([BASH, "-lc", "command -v curl"], text=True).strip()
+
+
+class InstallerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="vk-ssl-installer-test-")
+        self.root = Path(self.tmp.name).resolve()
+        self.tools = self.root / "tools"
+        self.tools.mkdir()
+        self.mode = "normal"
+        self.version = "9.9.9"
+        self.requests = []
+        self.binary = (b'#!/bin/bash\nif [ "$1" = "-version" ]; then echo "vk-ssl-auto-deploy-go 9.9.9 (built at test)"; exit 0; fi\n'
+                       b'[ "${VK_TEST_HEALTH_FAIL:-0}" != 1 ]\nexit $?\n' + b"# padding\n" * 40000)
+        owner = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *unused):
+                pass
+
+            def do_GET(self):
+                owner.requests.append(self.path)
+                if self.path == "/package.json":
+                    data = json.dumps({"version": owner.version}).encode()
+                elif self.path == "/install.sh":
+                    data = (REPO / "install.sh").read_bytes()
+                elif self.path.endswith("/vk-ssl-auto-deploy-linux-amd64"):
+                    self.send_response(302)
+                    self.send_header("Location", "/binary")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                elif self.path == "/binary":
+                    data = owner.binary
+                    if owner.mode == "404":
+                        self.send_error(404)
+                        return
+                    if owner.mode == "wrong-version":
+                        data = data.replace(b"9.9.9", b"8.8.8")
+                else:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                if owner.mode != "unknown" or self.path != "/binary":
+                    self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                if self.path == "/binary":
+                    if owner.mode == "truncated":
+                        self.wfile.write(data[:100])
+                        return
+                    self.wfile.write(data[: len(data) // 2])
+                    self.wfile.flush()
+                    time.sleep(1.4)
+                    self.wfile.write(data[len(data) // 2 :])
+                else:
+                    self.wfile.write(data)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+        self.env = dict(os.environ, VK_TEST_ROOT=posix(self.root),
+                        VK_SSL_INSTALL_DIR=posix(self.root / "install"),
+                        VK_SSL_SERVICE_FILE=posix(self.root / "service"),
+                        VK_SSL_COMMAND_PATH=posix(self.root / "vk-ssl"),
+                        VK_SSL_STATE_PATH=posix(self.root / "state.json"),
+                        VK_SSL_LOCK_PATH=posix(self.root / "update.lock"),
+                        VK_SSL_PACKAGE_JSON_URL=self.base + "/package.json",
+                        VK_SSL_RELEASE_BASE=self.base,
+                        VK_SSL_INSTALL_SCRIPT_URL=self.base + "/install.sh",
+                        VK_SSL_UPDATE_TASK_ID="fixture-task", NO_COLOR="1")
+        self.env.pop("VK_SSL_LOCK_HELD", None)
+        self.env.pop("VK_SSL_TARGET_VERSION", None)
+        self.write_tool("id", 'echo 0\n')
+        self.write_tool("uname", 'if [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi\n')
+        self.write_tool("flock", '[ "${VK_TEST_LOCK_BUSY:-0}" != 1 ]\n')
+        self.write_tool("systemctl", r'''printf '%s\n' "$*" >> "$VK_TEST_ROOT/systemctl.log"
+case "$1" in
+  is-active) [ -f "$VK_TEST_ROOT/active" ] ;;
+  restart) touch "$VK_TEST_ROOT/active" ;;
+  stop) rm -f "$VK_TEST_ROOT/active" ;;
+  *) exit 0 ;;
+esac
+''')
+        self.write_tool("sleep", 'if [ "${VK_TEST_HEALTH_FAIL:-0}" = 1 ]; then /usr/bin/sleep 0.02; else /usr/bin/sleep "$@"; fi\n')
+        self.env_file = self.root / "env.sh"
+        self.env_file.write_text(f'export PATH="{posix(self.tools)}:$PATH"\n', encoding="utf-8")
+        self.env["BASH_ENV"] = posix(self.env_file)
+
+    def write_tool(self, name, text):
+        path = self.tools / name
+        path.write_text("#!/bin/bash\n" + text, encoding="utf-8", newline="")
+        path.chmod(0o755)
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        assert self.root == Path(self.tmp.name).resolve()
+        assert self.root.name.startswith("vk-ssl-installer-test-")
+        self.tmp.cleanup()
+
+    def run_installer(self, update=False):
+        result = subprocess.run([BASH, posix(REPO / ("update.sh" if update else "install.sh"))],
+                                env=self.env, capture_output=True, timeout=30)
+        result.text = (result.stdout + result.stderr).decode("utf-8", errors="replace")
+        return result
+
+    def old_install(self, version="3.0.0"):
+        path = self.root / "install" / "vk-ssl-auto-deploy"
+        path.parent.mkdir(exist_ok=True)
+        self.old_binary = (f'#!/bin/bash\nif [ "$1" = "-version" ]; then echo "vk-ssl-auto-deploy-go {version} (built at test)"; exit 0; fi\nexit 0\n').encode()
+        path.write_bytes(self.old_binary)
+        path.chmod(0o755)
+        (self.root / "active").touch()
+        (self.root / "service").write_text("custom unit with custom port", encoding="utf-8")
+        return path
+
+    def state(self):
+        return json.loads((self.root / "state.json").read_text(encoding="utf-8"))
+
+    def test_install_redirect_and_percentage(self):
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.text)
+        self.assertRegex(result.text, r"\b[1-9][0-9]?%")
+        self.assertIn("100%", result.text)
+        self.assertIn("输入 vk-ssl", result.text)
+        self.assertNotIn("\x1b", result.text)
+        self.assertEqual(self.state()["phase"], "done")
+        self.assertEqual(self.state()["totalBytes"], len(self.binary))
+        self.assertEqual(self.state()["taskId"], "fixture-task")
+        self.assertIn('cli "$@"', (self.root / "vk-ssl").read_text())
+
+    def test_unknown_length(self):
+        self.mode = "unknown"
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.text)
+        self.assertIn("大小未知", result.text)
+        self.assertIn("100%", result.text)
+        self.assertEqual(self.state()["totalBytes"], 0)
+
+    def test_upgrade_keeps_unit_and_downloads_before_restart(self):
+        self.old_install()
+        result = self.run_installer(update=True)
+        self.assertEqual(result.returncode, 0, result.text)
+        self.assertEqual((self.root / "service").read_text(), "custom unit with custom port")
+        self.assertLess(result.text.index("下载完成"), result.text.index("正在重启服务"))
+        self.assertNotIn("stop", (self.root / "systemctl.log").read_text())
+        self.assertTrue(list((self.root / "install").glob("*.bak.*")))
+
+    def test_download_failures_preserve_old_binary(self):
+        old = self.old_install()
+        for mode in ("404", "truncated", "wrong-version"):
+            with self.subTest(mode=mode):
+                self.mode = mode
+                result = self.run_installer()
+                self.assertNotEqual(result.returncode, 0, result.text)
+                self.assertEqual(old.read_bytes(), self.old_binary)
+                self.assertEqual(self.state()["phase"], "error")
+                self.assertFalse(list(old.parent.glob(".vk-ssl-download.*")))
+                if mode != "wrong-version":
+                    self.assertNotIn("100%", result.text)
+
+    def test_health_failure_rolls_back(self):
+        old = self.old_install()
+        self.env["VK_TEST_HEALTH_FAIL"] = "1"
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0, result.text)
+        self.assertEqual(old.read_bytes(), self.old_binary)
+        self.assertIn("已恢复旧程序", self.state()["message"])
+        self.assertFalse((self.root / "vk-ssl").exists())
+
+    def test_lock_busy_does_not_touch_state(self):
+        self.old_install("2.6.0")
+        self.env["VK_TEST_LOCK_BUSY"] = "1"
+        (self.root / "state.json").write_text('{"taskId":"existing"}')
+        for update in (False, True):
+            result = self.run_installer(update=update)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.state()["taskId"], "existing")
+
+    def test_update_bootstrap_failure_has_error_state(self):
+        self.old_install()
+        self.env["VK_SSL_INSTALL_SCRIPT_URL"] = self.base + "/missing-installer"
+        result = self.run_installer(update=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.state()["phase"], "error")
+        self.assertEqual(self.state()["taskId"], "fixture-task")
+
+    def test_legacy_and_unknown_versions_block_both_entrypoints_without_download(self):
+        config = self.root / "config.json"
+        config.write_text('{"password":"preserved"}')
+        cert = self.root / "certificate.pem"
+        cert.write_text("preserved certificate")
+        for version in ("2.6.0", "2.9.9", "v2.9.9", "3.0.0-rc.1", "v3.0.0-rc.1+build", "dev", "3.0", "03.0.0"):
+            old = self.old_install(version)
+            for update in (False, True):
+                with self.subTest(version=version, update=update):
+                    result = self.run_installer(update=update)
+                    self.assertNotEqual(result.returncode, 0, result.text)
+                    self.assertEqual(old.read_bytes(), self.old_binary)
+                    self.assertEqual(config.read_text(), '{"password":"preserved"}')
+                    self.assertEqual(cert.read_text(), "preserved certificate")
+                    self.assertTrue((self.root / "active").exists())
+                    self.assertFalse((self.root / "systemctl.log").exists())
+                    self.assertFalse(list(old.parent.glob("*.bak.*")))
+                    self.assertEqual(self.requests, [])
+                    state = self.state()
+                    self.assertEqual(state["phase"], "error")
+                    self.assertEqual(state["taskId"], "fixture-task")
+                    self.assertIn("手动卸载旧程序后重新安装", state["message"])
+                    self.assertIn(state["message"], result.text)
+
+    def test_missing_install_and_unreadable_version_are_rejected(self):
+        result = self.run_installer(update=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("未检测到已安装程序", self.state()["message"])
+        old = self.old_install()
+        for data in (b"not executable", b"#!/bin/bash\necho invalid-output\n"):
+            old.write_bytes(data)
+            for update in (False, True):
+                result = self.run_installer(update=update)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("无法识别当前版本", self.state()["message"])
+                self.assertEqual(old.read_bytes(), data)
+        self.assertEqual(self.requests, [])
+
+    def test_moving_legacy_binary_allows_fresh_install_with_existing_config(self):
+        old = self.old_install("2.6.0")
+        self.version = "3.0.0"
+        self.binary = self.binary.replace(b"9.9.9", b"3.0.0")
+        config = old.parent / "config.json"
+        config.write_text('{"password":"preserved"}')
+        old.rename(old.with_suffix(".legacy-backup"))
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.text)
+        self.assertEqual(self.state()["phase"], "done")
+        self.assertEqual(self.state()["targetVersion"], "3.0.0")
+        self.assertEqual(config.read_text(), '{"password":"preserved"}')
+
+    def test_supported_versions_reach_the_update_flow(self):
+        for version in ("3.0.0", "v3.0.0", "3.0.0+build.1", "3.0.1-rc.1", "3.10.0", "10.0.0"):
+            self.old_install(version)
+            self.requests.clear()
+            self.env["VK_SSL_INSTALL_SCRIPT_URL"] = self.base + "/missing-installer"
+            result = self.run_installer(update=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.requests, ["/missing-installer"])
+            self.requests.clear()
+            self.env["VK_SSL_PACKAGE_JSON_URL"] = self.base + "/missing-package"
+            result = self.run_installer()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.requests, ["/missing-package"])
+
+    def test_old_target_version_never_downloads_or_replaces_program(self):
+        for installed in (False, True):
+            if installed:
+                old = self.old_install()
+            for version in ("2.6.0", "v2.9.9", "3.0.0-rc.1", "garbage\"version"):
+                self.version = version
+                self.requests.clear()
+                result = self.run_installer()
+                self.assertNotEqual(result.returncode, 0, result.text)
+                self.assertEqual(self.state()["phase"], "error")
+                self.assertEqual(self.requests, ["/package.json"])
+                self.assertFalse((self.root / "systemctl.log").exists())
+                if installed:
+                    self.assertEqual(old.read_bytes(), self.old_binary)
+
+    def test_wget_only_metadata_and_progress(self):
+        with self.env_file.open("a", encoding="utf-8") as f:
+            f.write('command() { if [ "$1" = "-v" ] && [ "${2:-}" = curl ]; then return 1; fi; builtin command "$@"; }\n')
+        self.write_tool("wget", r'''output='-'; headers=false; target=''
+while [ "$#" -gt 0 ]; do
+ case "$1" in
+  -O) output="$2"; shift ;;
+  --server-response) headers=true ;;
+  http*) target="$1" ;;
+ esac
+ shift
+done
+''' + f'if [ "$headers" = true ]; then "{REAL_CURL}" -fsSL --dump-header - -o "$output" "$target" >&2; else "{REAL_CURL}" -fsSL -o "$output" "$target"; fi\n')
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.text)
+        self.assertIn("100%", result.text)
+        self.assertEqual(self.state()["totalBytes"], len(self.binary))
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[__file__] + remaining)
