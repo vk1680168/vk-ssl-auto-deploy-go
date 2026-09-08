@@ -7,8 +7,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
+	"unicode"
+
+	"golang.org/x/text/width"
 
 	"vk-ssl-auto-deploy-go/internal/service"
 )
@@ -278,15 +280,53 @@ func (a *app) printLocalCertificates(list localCertificateList, filter string) e
 		fmt.Fprintln(a.out, "本机暂无证书，请先获取最新证书")
 		return nil
 	}
-	w := tabwriter.NewWriter(a.out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "序号\t证书名\t域名\t过期时间\t剩余天数\t自动续期截止时间\t状态")
+	rows := [][]string{{"序号", "证书名", "域名", "过期时间", "剩余天数", "自动续期截止时间", "状态"}}
 	for i, c := range list.certs {
 		if filter != "" && !strings.Contains(strings.ToLower(c.FileName+","+strings.Join(c.Domains, ",")), strings.ToLower(filter)) {
 			continue
 		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%d\t%s\t%s\n", i+1, c.FileName, strings.Join(c.Domains, ","), c.NotAfter.Format("2006-01-02"), c.RemainingDays, formatAutoRenewalExpireTime(c.AutoRenewalExpireTime, list.autoRenewalExpireTimeAvailable), certificateStatusText(c.Status))
+		rows = append(rows, []string{
+			strconv.Itoa(i + 1), c.FileName, strings.Join(c.Domains, ","),
+			c.NotAfter.Format("2006-01-02"), strconv.Itoa(c.RemainingDays),
+			formatAutoRenewalExpireTime(c.AutoRenewalExpireTime, list.autoRenewalExpireTimeAvailable), certificateStatusText(c.Status),
+		})
 	}
-	return w.Flush()
+	// 中文和全角字符占两列，按显示宽度计算每列所需的空格。
+	columnWidths := make([]int, len(rows[0]))
+	for _, row := range rows {
+		for i, cell := range row {
+			columnWidths[i] = max(columnWidths[i], terminalTextWidth(cell))
+		}
+	}
+	for _, row := range rows {
+		var line strings.Builder
+		for i, cell := range row {
+			line.WriteString(cell)
+			if i < len(row)-1 {
+				line.WriteString(strings.Repeat(" ", columnWidths[i]-terminalTextWidth(cell)+2))
+			}
+		}
+		if _, err := fmt.Fprintln(a.out, line.String()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func terminalTextWidth(text string) int {
+	columns := 0
+	for _, r := range text {
+		if unicode.IsControl(r) || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		switch width.LookupRune(r).Kind() {
+		case width.EastAsianWide, width.EastAsianFullwidth:
+			columns += 2
+		default:
+			columns++
+		}
+	}
+	return columns
 }
 
 func formatAutoRenewalExpireTime(timestamp int64, available bool) string {
