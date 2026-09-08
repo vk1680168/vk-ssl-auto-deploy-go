@@ -240,7 +240,7 @@ func (a *app) api(ctx context.Context, method, path string, body, target interfa
 	return nil
 }
 
-func (a *app) confirm(summary string) error {
+func (a *app) confirm(summary string, defaultYes bool) error {
 	a.log("INFO", "%s", summary)
 	if a.options.yes {
 		return nil
@@ -248,9 +248,16 @@ func (a *app) confirm(summary string) error {
 	if !a.interactive {
 		return usage("此操作需要 --yes；非交互调用不会读取输入")
 	}
-	s, err := a.prompt("确定继续？[y/N]: ")
+	label := "确定继续？[y/N]: "
+	if defaultYes {
+		label = "确定继续？[Y/n]: "
+	}
+	s, err := a.prompt(label)
 	if err != nil {
 		return err
+	}
+	if s == "" && defaultYes {
+		return nil
 	}
 	if !strings.EqualFold(s, "y") && !strings.EqualFold(s, "yes") {
 		return fmt.Errorf("操作已取消")

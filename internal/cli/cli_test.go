@@ -75,7 +75,7 @@ func TestCLIOptionsAndNoAccidentalActions(t *testing.T) {
 	if err := a.deployNginx(context.Background(), "example.com"); err == nil {
 		t.Fatal("noninteractive deploy selected sites implicitly")
 	}
-	if err := a.confirm("restore"); err == nil {
+	if err := a.confirm("restore", false); err == nil {
 		t.Fatal("noninteractive confirmation was implicit")
 	}
 }
@@ -331,7 +331,7 @@ func TestInteractiveNginxSelectionPreservesExplicitBaotaChoice(t *testing.T) {
 		} `json:"servers"`
 		BaotaMapping bool `json:"baotaMapping"`
 	}
-	a, _ := testApp(t, func(w http.ResponseWriter, r *http.Request) {
+	a, output := testApp(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/admin/api/nginx/scan-servers":
 			fmt.Fprint(w, `{"code":0,"data":{"matched":[{"serverNames":["a.example.com"],"writable":true,"baotaSiteName":"a"}],"partialMatched":[{"serverNames":["b.example.com"],"writable":true}],"baotaDetected":true,"baotaMappingSafe":true}}`)
@@ -347,11 +347,14 @@ func TestInteractiveNginxSelectionPreservesExplicitBaotaChoice(t *testing.T) {
 		}
 	})
 	a.interactive = true
-	a.in = bufio.NewReader(strings.NewReader("3\n2\nfalse\ny\n"))
+	a.in = bufio.NewReader(strings.NewReader("3\n2\nfalse\n\n"))
 	if err := a.deployNginx(context.Background(), "example.com"); err != nil {
 		t.Fatal(err)
 	}
 	if len(submitted.Servers) != 1 || submitted.Servers[0].ServerNames[0] != "b.example.com" || submitted.BaotaMapping {
 		t.Fatalf("wrong selection: %+v", submitted)
+	}
+	if !strings.Contains(output.String(), "确定继续？[Y/n]: ") {
+		t.Fatal("deployment confirmation must display the default yes choice")
 	}
 }

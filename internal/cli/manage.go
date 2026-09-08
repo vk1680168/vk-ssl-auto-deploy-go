@@ -290,7 +290,7 @@ func (a *app) nginxCommand(ctx context.Context, args []string) error {
 		if len(args) != 2 {
 			return usage("用法: nginx restore|delete 记录ID [--yes]")
 		}
-		if err := a.confirm(fmt.Sprintf("%s 部署记录 %s", args[0], args[1])); err != nil {
+		if err := a.confirm(fmt.Sprintf("%s 部署记录 %s", args[0], args[1]), false); err != nil {
 			return err
 		}
 		path := "/admin/api/nginx/deploy-restore"
@@ -412,7 +412,7 @@ func (a *app) deployNginx(ctx context.Context, name string) error {
 			return fmt.Errorf("配置文件无写入权限: %s", s.ConfigFile)
 		}
 	}
-	if err := a.confirm(fmt.Sprintf("部署证书 %s 到 %d 个站点；备份原配置；宝塔同步=%v", name, len(selected), baota)); err != nil {
+	if err := a.confirm(fmt.Sprintf("部署证书 %s 到 %d 个站点；备份原配置；宝塔同步=%v", name, len(selected), baota), true); err != nil {
 		return err
 	}
 	stop := a.streamLogs(ctx)
