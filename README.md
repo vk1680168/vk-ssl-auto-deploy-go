@@ -9,6 +9,8 @@ SSL 证书自动部署工具 - Go 语言版本
 - 保存证书为 .crt, .key, .pem 三种格式
 - 自动重载 Nginx 配置
 - Web 管理后台
+- 终端中文数字菜单与命令行管理（与 Web 共用后台服务）
+- 安装、升级、证书处理与 ZIP 下载进度提示
 - 实时日志推送
 - 证书回调接收接口（可通过开关启用/关闭）
 - IP 白名单验证
@@ -29,7 +31,9 @@ curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh |
 - 配置 systemd 服务并设置开机自启
 - 启动服务（默认端口 16001）
 
-如果检测到已有安装，会自动执行**升级流程**（备份旧版本、停止服务、下载新版本、重启服务）。
+如果检测到已有 **3.0.0 或以上版本**，会自动执行升级流程：保持旧服务运行并下载新版本，检查下载长度和程序版本，备份并替换程序，再重启服务。新服务通过接口及版本检查后才报告成功；失败时尝试恢复旧程序及原来的运行状态。已有 systemd 服务配置会保留。
+
+**低于 3.0.0 的旧版本禁止自动升级，必须手动卸载旧程序后重新安装。** Web、终端和脚本会提示重装；脚本还会把提示写入旧后台能够读取的更新状态文件。版本无法识别时也会拒绝覆盖。`v` 前缀受支持，`3.0.0-rc.1` 等 3.0.0 预发布版本仍需手动重装。
 
 安装完成后常用命令：
 
@@ -40,11 +44,51 @@ systemctl restart vk-ssl-auto-deploy   # 重启服务
 systemctl stop vk-ssl-auto-deploy      # 停止服务
 ```
 
-卸载：
+### 旧版本手动卸载后重新安装
+
+以下步骤适用于标准 root 安装。保留原配置、证书、Nginx 配置备份及部署记录，只卸载服务和移走旧可执行文件。**自定义配置文件、`certSaveDir` 或 Nginx 配置位于其他目录时，请先单独备份这些文件。**
+
+先备份（请在同一个 shell 中依次执行）：
 
 ```bash
-systemctl stop vk-ssl-auto-deploy && systemctl disable vk-ssl-auto-deploy && rm /etc/systemd/system/vk-ssl-auto-deploy.service && systemctl daemon-reload
+backup_dir=$(mktemp -d /root/vk-ssl-backup.XXXXXX)
+cp -a /vk-ssl "$backup_dir/program"
+if [ -d /vk-cert ]; then cp -a /vk-cert "$backup_dir/certificates"; fi
+if [ -f /etc/systemd/system/vk-ssl-auto-deploy.service ]; then
+  cp -a /etc/systemd/system/vk-ssl-auto-deploy.service "$backup_dir/service"
+fi
+systemctl cat vk-ssl-auto-deploy > "$backup_dir/service-effective.txt"
+printf '备份目录：%s\n' "$backup_dir"
 ```
+
+确认备份成功后，停止并注销服务，再移走旧程序：
+
+```bash
+systemctl stop vk-ssl-auto-deploy
+systemctl disable vk-ssl-auto-deploy
+rm -f /etc/systemd/system/vk-ssl-auto-deploy.service
+systemctl daemon-reload
+mv /vk-ssl/vk-ssl-auto-deploy "$backup_dir/vk-ssl-auto-deploy.old"
+rm -f /usr/local/bin/vk-ssl
+```
+
+必须移走旧可执行文件；只删除服务文件后直接运行安装脚本，仍会被旧版检查拦截。不要删除整个 `/vk-ssl` 或 `/vk-cert` 目录。
+
+标准安装直接重新安装 3.0.0 或以上版本：
+
+```bash
+curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh | bash
+```
+
+如果原服务使用自定义端口、工作目录或 `-config` 参数，应在重新安装前恢复已备份的服务文件，并给安装脚本传入对应的健康检查地址和**绝对配置路径**。例如：
+
+```bash
+cp -a "$backup_dir/service" /etc/systemd/system/vk-ssl-auto-deploy.service
+curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh |
+  VK_SSL_HEALTH_ADDR=http://127.0.0.1:18001 VK_SSL_CONFIG_PATH=/custom/config.json bash
+```
+
+安装完成后检查 `systemctl status vk-ssl-auto-deploy` 和管理后台，确认配置、证书和部署记录保留。备份目录留存，确认运行正常后自行归档。
 
 ### 手动安装
 
@@ -61,6 +105,80 @@ systemctl stop vk-ssl-auto-deploy && systemctl disable vk-ssl-auto-deploy && rm 
 chmod +x vk-ssl-auto-deploy-linux-amd64
 ./vk-ssl-auto-deploy-linux-amd64 -port 16001
 ```
+
+## 终端管理
+
+安装或升级完成后，输入 `vk-ssl` 进入中文数字菜单。安装只输出入口提示，不会自动进入菜单，因此原来的管道安装和自动化流程保持可用。
+
+终端通过已安装的后台服务管理证书，无需浏览器，也无需向公网开放端口。默认连接 `http://127.0.0.1:16001`；后台未启动时，先运行 `vk-ssl service start`。配置、证书、定时任务和部署记录与 Web 共用。
+
+### 常用命令
+
+```bash
+vk-ssl                                # 中文数字菜单
+vk-ssl status                         # 后台版本、连接与定时任务
+vk-ssl config show                    # 查看配置，密钥和口令脱敏
+vk-ssl config edit                    # 交互修改基本/高级配置
+vk-ssl config apply --file config.json # 提交完整配置
+vk-ssl cert list --filter example.com # 按域名过滤
+vk-ssl cert update                    # 提交任务，显示日志并等待结果
+vk-ssl cert export example.com --out ./example.com.zip
+vk-ssl nginx detect                   # 检测 Nginx 路径
+vk-ssl nginx test                     # 测试已配置的 Nginx
+vk-ssl nginx deploy example.com       # 交互选择站点并部署
+vk-ssl nginx records                  # 查看部署记录
+vk-ssl nginx restore 记录ID           # 还原记录
+vk-ssl nginx delete 记录ID            # 删除记录
+vk-ssl logs                          # 最近100条服务日志
+vk-ssl logs --follow                  # 持续查看日志
+vk-ssl upgrade --check                # 检查新版本
+vk-ssl upgrade                       # 确认后升级并跟踪进度
+vk-ssl service status                 # systemd 服务状态
+vk-ssl service start                  # 启动
+vk-ssl service stop                   # 停止
+vk-ssl service restart                # 重启
+vk-ssl --help
+```
+
+`证书名`使用 `cert list` 中的名称，不带 `.crt` 等扩展名。ZIP 默认拒绝覆盖已有文件；确需覆盖时添加 `--overwrite`。下载不完整、ZIP 无效或写入失败时，不会留下最终输出文件。
+
+配置编辑时回车保留当前值，单独输入 `-` 清空；数组使用 JSON，例如 `["example.com"]`。Nginx 路径可输入 `auto` 自动检测。API Key 和口令输入不回显。完整配置提交必须包含本 README 配置示例中的全部字段，防止遗漏字段被清空。
+
+### 自动化与自定义地址
+
+```bash
+# 参数可放在子命令前后
+vk-ssl --addr http://127.0.0.1:18001 --config /custom/config.json status
+
+# 脚本调用显式选择站点并确认
+vk-ssl nginx deploy example.com --all-matched --baota auto --yes
+vk-ssl nginx restore 记录ID --yes
+vk-ssl upgrade --yes
+```
+
+`--baota auto|on|off` 控制宝塔证书目录同步。`auto` 沿用 Web 的环境识别及映射冲突检查；完全匹配站点默认选中，部分匹配可在交互模式选择，不匹配站点不可部署。后端在实际部署前仍会重新扫描和验证站点。
+
+非交互调用不会读取菜单或确认输入。部署、还原、删除记录及升级需要 `--yes`；非交互部署还必须提供 `--all-matched`。退出码：成功 `0`，执行失败 `1`，参数错误 `2`。`--timeout 2m` 控制单次 HTTP 请求超时，不是后台证书任务的总时限。
+
+按 `Ctrl+C` 停止日志查看或任务等待，已经提交的后台任务继续执行。终端会打印任务编号；后台进程保留最近 20 个证书任务。后台重启后旧任务结果不再可查，此时明确报告“结果无法确认”。任务查询接口为 `GET /admin/api/cert/tasks/任务编号`，使用与其他管理接口相同的 `X-Password` 认证。
+
+终端只读获取本机配置文件中的口令，配置变更通过后台接口提交。新保存的配置文件仅文件所有者可读写；标准 root 安装可使用 `sudo vk-ssl`。手动安装可运行 `./vk-ssl-auto-deploy cli`；原程序不加 `cli` 时仍启动后台。Windows 可运行 `vk-ssl-auto-deploy.exe cli --config 路径 status` 等后台管理命令；systemd 服务管理、系统日志和自动升级仅支持 Linux。
+
+### 下载进度和更新状态
+
+- 安装和升级按真实下载字节数显示百分比，curl、wget 均支持；重定向以最终 GET 响应的长度为准。
+- 批量证书拉取按已处理数量显示百分比，并区分成功和失败。任何下载、保存、Nginx 重载或回调失败都会影响最终结果。
+- ZIP 导出在终端和 Web 中均显示接收进度；终端检查完整性后才保存到目标路径。
+- 总大小未知时显示“大小未知、已下载量”，传输成功结束后显示 100%，不模拟百分比。
+- 交互终端原地刷新，重定向输出不含颜色和回车覆盖，已知总大小时按每增加 10% 输出一行。
+
+下载 100% 后还会进行程序检查、替换与服务重启。Web 和终端只有在本次更新状态完成且后台版本符合预期时才报告升级成功。更新由独立的 systemd 临时服务运行，主服务重启不会结束更新脚本。安装和升级共用进程锁，避免同时替换程序。
+
+更新状态仍保存在 `/tmp/vk-ssl-auto-deploy-update.state.json`，增加 `taskId` 标识本次更新；Web/终端发起的更新日志位于 `/tmp/vk-ssl-auto-deploy-update.log`。也可使用 `journalctl -u vk-ssl-auto-deploy-update` 查看更新服务日志。
+
+手动执行升级脚本或重复安装时，自定义部署可通过 `VK_SSL_HEALTH_ADDR` 和 `VK_SSL_CONFIG_PATH` 指定服务检查地址及配置路径；从后台发起更新会自动传入当前地址和配置路径。
+
+本次发布版本为 **3.0.0**。发布时先上传包含修复及 `cli` 功能的 amd64、arm64 Release 程序，再同步发布版本元数据和脚本；安装脚本会拒绝低于 3.0.0 或无法识别的目标版本。后续 3.0.0 及以上版本继续使用现有自动升级流程。
 
 ## 管理后台使用说明
 
@@ -258,6 +376,18 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o vk-ssl-auto-d
 ### Windows 构建
 
 双击运行 `build.bat` 即可自动构建多平台版本。
+
+## 开发验证
+
+```bash
+go test ./...
+go vet ./...
+node --test web/admin_test.js
+bash -n install.sh update.sh
+python scripts/test_installer.py --bash /bin/bash -v
+```
+
+安装测试使用本机 HTTP 下载服务、临时目录和模拟 systemd 命令，覆盖重定向下载、未知长度、下载中断、版本不符、升级回滚及锁冲突，不会更改实际安装。测试环境没有 wget 时，该分支通过传输适配器验证参数及响应头处理；真实 Linux/systemd 与 wget 环境还应执行发布前验收。
 
 ## 联系方式
 
