@@ -154,7 +154,7 @@ func (a *app) setupNginx(ctx context.Context) error {
 
 func (a *app) certCommand(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usage("用法: cert list|update|export")
+		return usage("用法: cert list|update")
 	}
 	switch args[0] {
 	case "list":
@@ -171,11 +171,6 @@ func (a *app) certCommand(ctx context.Context, args []string) error {
 			return usage("用法: cert update")
 		}
 		return a.updateCerts(ctx)
-	case "export":
-		if len(args) != 2 || a.options.out == "" {
-			return usage("用法: cert export 证书名 --out 文件.zip [--overwrite]")
-		}
-		return a.exportCert(ctx, args[1])
 	default:
 		return usage("未知证书操作")
 	}
@@ -431,7 +426,7 @@ func (a *app) menu(ctx context.Context) error {
 		return usage("数字菜单需要交互终端；请指定子命令")
 	}
 	for ctx.Err() == nil {
-		fmt.Fprintln(a.out, "\n════════════════ VK SSL 终端管理 ════════════════\n1. 运行状态          2. 配置 API Key\n3. 设置 Nginx 目录   4. 获取最新证书\n5. 本机证书列表      6. 部署证书到 Nginx\n7. 导出证书ZIP       8. Nginx管理\n9. 查看运行日志     10. 程序升级\n11. 服务管理\n0. 退出")
+		fmt.Fprintln(a.out, "\n════════════════ VK SSL 终端管理 ════════════════\n1. 运行状态          2. 配置 API Key\n3. 设置 Nginx 目录   4. 获取最新证书\n5. 本机证书列表      6. 部署证书到 Nginx\n7. Nginx管理         8. 查看运行日志\n9. 程序升级         10. 服务管理\n0. 退出")
 		choice, err := a.prompt("请选择: ")
 		if err != nil {
 			return err
@@ -453,17 +448,6 @@ func (a *app) menu(ctx context.Context) error {
 		case "6":
 			cmd = []string{"nginx", "deploy"}
 		case "7":
-			name, e := a.prompt("证书名（可从本机证书列表获取）: ")
-			if e != nil {
-				return e
-			}
-			out, e := a.prompt("ZIP保存路径: ")
-			if e != nil {
-				return e
-			}
-			a.options.out = out
-			cmd = []string{"cert", "export", name}
-		case "8":
 			fmt.Fprintln(a.out, "1. 自动检测  2. 测试  3. 部署证书  4. 部署记录  5. 还原记录  6. 删除记录  0. 返回")
 			v, e := a.prompt("请选择: ")
 			if e != nil {
@@ -481,11 +465,11 @@ func (a *app) menu(ctx context.Context) error {
 				}
 				cmd = append(cmd, v)
 			}
-		case "9":
+		case "8":
 			cmd = []string{"logs"}
-		case "10":
+		case "9":
 			cmd = []string{"upgrade"}
-		case "11":
+		case "10":
 			fmt.Fprintln(a.out, "1. 状态  2. 启动  3. 停止  4. 重启  0. 返回")
 			v, e := a.prompt("请选择: ")
 			if e != nil {

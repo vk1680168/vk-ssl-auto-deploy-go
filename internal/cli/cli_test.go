@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
@@ -50,14 +49,14 @@ func TestLegacyUpgradeRequiresReinstallWithoutSubmittingTask(t *testing.T) {
 }
 
 func TestCLIOptionsAndNoAccidentalActions(t *testing.T) {
-	o, args, err := parseOptions([]string{"cert", "export", "example.com", "--out", "cert with spaces.zip", "--config", "custom.json"})
-	if err != nil || o.out != "cert with spaces.zip" || len(args) != 3 {
+	o, args, err := parseOptions([]string{"nginx", "deploy", "example.com", "--baota", "off", "--config", "config with spaces.json"})
+	if err != nil || o.config != "config with spaces.json" || o.baota != "off" || len(args) != 3 {
 		t.Fatalf("parse: %+v %v %v", o, args, err)
 	}
 	if err := validateOptions(o, args); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"--unknown"}, {"--baota", "invalid"}, {"--addr", "http://user:password@localhost"}, {"--out"}} {
+	for _, args := range [][]string{{"--unknown"}, {"--baota", "invalid"}, {"--addr", "http://user:password@localhost"}, {"--config"}} {
 		if _, _, err := parseOptions(args); err == nil {
 			t.Fatalf("accepted invalid arguments: %v", args)
 		}
@@ -155,92 +154,12 @@ func TestCertificateTaskFailureAndLostTask(t *testing.T) {
 	}
 }
 
-func certZIP(t *testing.T) []byte {
-	t.Helper()
-	var b bytes.Buffer
-	z := zip.NewWriter(&b)
-	for _, ext := range []string{"crt", "key", "pem"} {
-		w, err := z.Create("example.com." + ext)
-		if err != nil {
-			t.Fatal(err)
-		}
-		w.Write([]byte("certificate data"))
-	}
-	if err := z.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return b.Bytes()
-}
-
-func TestZIPDownloadAtomicCompletionAndFailures(t *testing.T) {
-	data := certZIP(t)
-	for _, scenario := range []string{"known", "unknown", "truncated", "invalid", "existing"} {
-		t.Run(scenario, func(t *testing.T) {
-			a, output := testApp(t, func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/zip")
-				if scenario != "unknown" {
-					w.Header().Set("Content-Length", fmt.Sprint(len(data)))
-				} else {
-					w.(http.Flusher).Flush()
-				}
-				if scenario == "truncated" {
-					w.Write(data[:20])
-					return
-				}
-				if scenario == "invalid" {
-					w.Write(bytes.Repeat([]byte{'x'}, len(data)))
-					return
-				}
-				w.Write(data)
-			})
-			a.options.out = filepath.Join(t.TempDir(), "cert.zip")
-			if scenario == "existing" {
-				os.WriteFile(a.options.out, []byte("old"), 0600)
-			}
-			err := a.exportCert(context.Background(), "example.com")
-			if scenario == "known" || scenario == "unknown" {
-				if err != nil {
-					t.Fatal(err)
-				}
-				got, _ := os.ReadFile(a.options.out)
-				if !bytes.Equal(got, data) {
-					t.Fatal("wrong ZIP")
-				}
-				if !strings.Contains(output.String(), "100%") {
-					t.Fatal("missing completion percentage")
-				}
-				if scenario == "unknown" && !strings.Contains(output.String(), "大小未知") {
-					t.Fatal("unknown total was fabricated")
-				}
-			} else {
-				if err == nil {
-					t.Fatal("expected failure")
-				}
-				if strings.Contains(output.String(), "100%") {
-					t.Fatal("failed download reached 100%")
-				}
-				got, readErr := os.ReadFile(a.options.out)
-				if scenario == "existing" {
-					if string(got) != "old" {
-						t.Fatal("overwrote existing file")
-					}
-				} else if !os.IsNotExist(readErr) {
-					t.Fatal("partial output file remained")
-				}
-			}
-			leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(a.options.out), ".vk-ssl-zip-*"))
-			if len(leftovers) != 0 {
-				t.Fatal("temporary file leaked")
-			}
-		})
-	}
-}
-
 func TestProgressNonTTYAndZeroUnknownTotal(t *testing.T) {
 	var b bytes.Buffer
 	p := &progress{out: &b, total: 100, bucket: -1}
 	for i := 0; i < 100; i++ {
-		p.Write([]byte{1})
+		p.current++
+		p.show(false)
 	}
 	p.show(true)
 	if strings.ContainsAny(b.String(), "\r\x1b") {
@@ -378,7 +297,7 @@ func TestSimplifiedMenuEditsKeyThenDetectsNginxAtOptionThree(t *testing.T) {
 	if saves != 2 || detections != 1 || certLists != 1 || certUpdates != 1 || cfg["key"] != "new-key" || cfg["nginxDir"] != "/usr/sbin/nginx" || cfg["password"] != "keep-password" {
 		t.Fatalf("wrong menu behavior: saves=%d detections=%d lists=%d updates=%d cfg=%+v", saves, detections, certLists, certUpdates, cfg)
 	}
-	for _, label := range []string{"2. 配置 API Key", "3. 设置 Nginx 目录", "4. 获取最新证书", "5. 本机证书列表", "6. 部署证书到 Nginx", "7. 导出证书ZIP", "8. Nginx管理", "9. 查看运行日志", "10. 程序升级", "11. 服务管理"} {
+	for _, label := range []string{"2. 配置 API Key", "3. 设置 Nginx 目录", "4. 获取最新证书", "5. 本机证书列表", "6. 部署证书到 Nginx", "7. Nginx管理", "8. 查看运行日志", "9. 程序升级", "10. 服务管理"} {
 		if !strings.Contains(output.String(), label) {
 			t.Fatalf("missing menu item %s", label)
 		}

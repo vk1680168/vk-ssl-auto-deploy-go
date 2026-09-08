@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"archive/zip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -80,87 +78,11 @@ func (p *progress) show(done bool) {
 	p.last = time.Now()
 	p.bucket = percent / 10
 }
-func (p *progress) Write(b []byte) (int, error) {
-	p.current += int64(len(b))
-	p.show(false)
-	return len(b), nil
-}
 func (p *progress) end() {
 	if p.active {
 		fmt.Fprintln(p.out)
 		p.active = false
 	}
-}
-
-func (a *app) exportCert(ctx context.Context, name string) error {
-	if strings.Contains(name, "..") || strings.ContainsAny(name, "/\\") {
-		return usage("非法证书名")
-	}
-	if !a.options.overwrite {
-		if _, err := os.Lstat(a.options.out); err == nil {
-			return fmt.Errorf("输出文件已存在；使用 --overwrite 明确覆盖")
-		} else if !os.IsNotExist(err) {
-			return err
-		}
-	}
-	resp, err := a.request(ctx, "GET", "/admin/api/cert/download/"+url.PathEscape(name), nil)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/zip") {
-		return fmt.Errorf("证书下载失败 (HTTP %d)，请检查证书名和访问口令", resp.StatusCode)
-	}
-	f, err := os.CreateTemp(filepath.Dir(a.options.out), ".vk-ssl-zip-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	defer f.Close()
-	p := a.newProgress(resp.ContentLength)
-	defer p.end()
-	p.show(false)
-	if _, err := io.Copy(io.MultiWriter(f, p), resp.Body); err != nil {
-		return fmt.Errorf("下载未完成: %w", err)
-	}
-	if p.total >= 0 && p.current != p.total {
-		return fmt.Errorf("下载长度不匹配")
-	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	z, err := zip.NewReader(f, p.current)
-	if err != nil {
-		return fmt.Errorf("ZIP文件无效: %w", err)
-	}
-	if len(z.File) != 3 {
-		return fmt.Errorf("证书ZIP不完整，需要crt、key、pem三个文件")
-	}
-	for _, entry := range z.File {
-		r, err := entry.Open()
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(io.Discard, r)
-		r.Close()
-		if err != nil {
-			return err
-		}
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if a.options.overwrite {
-		err = os.Rename(f.Name(), a.options.out)
-	} else {
-		err = os.Link(f.Name(), a.options.out)
-	}
-	if err != nil {
-		return fmt.Errorf("保存ZIP失败: %w", err)
-	}
-	p.show(true)
-	a.log("SUCCESS", "证书ZIP已保存: %s", a.options.out)
-	return nil
 }
 
 // The authenticated stream is connected and acknowledged before starting a

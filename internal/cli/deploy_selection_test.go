@@ -125,7 +125,7 @@ func TestCertificateNumbersMatchAcrossFilteredListAndDeployment(t *testing.T) {
 }
 
 func TestDeploymentCertificateSelectionFromBothMenus(t *testing.T) {
-	for _, input := range []string{"6\n2\n1\n0\n", "8\n3\n2\n1\n0\n"} {
+	for _, input := range []string{"6\n2\n1\n0\n", "7\n3\n2\n1\n0\n"} {
 		a, _, trace := deploymentFixture(t, selectionCertificates(), selectionSites())
 		a.in = bufio.NewReader(strings.NewReader(input))
 		if err := a.menu(context.Background()); err != nil {

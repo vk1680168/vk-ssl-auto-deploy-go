@@ -29,11 +29,11 @@ func (e usageError) Error() string { return e.message }
 func usage(message string) error   { return usageError{message} }
 
 type options struct {
-	addr, config, out, filter, baota                string
-	yes, allMatched, overwrite, follow, check, help bool
-	expectedVersion                                 string
-	timeout                                         time.Duration
-	supplied                                        map[string]bool
+	addr, config, filter, baota          string
+	yes, allMatched, follow, check, help bool
+	expectedVersion                      string
+	timeout                              time.Duration
+	supplied                             map[string]bool
 }
 
 type app struct {
@@ -59,14 +59,12 @@ func parseOptions(args []string) (options, []string, error) {
 	f.SetOutput(io.Discard)
 	f.StringVar(&o.addr, "addr", "http://127.0.0.1:16001", "后台地址")
 	f.StringVar(&o.config, "config", "", "配置路径")
-	f.StringVar(&o.out, "out", "", "ZIP输出路径")
 	f.StringVar(&o.filter, "filter", "", "域名过滤")
 	f.StringVar(&o.expectedVersion, "expect-version", "", "状态检查预期版本")
 	f.DurationVar(&o.timeout, "timeout", 2*time.Minute, "单次请求超时")
 	f.StringVar(&o.baota, "baota", "auto", "auto|on|off")
 	f.BoolVar(&o.yes, "yes", false, "确认操作")
 	f.BoolVar(&o.allMatched, "all-matched", false, "选择全部完全匹配站点")
-	f.BoolVar(&o.overwrite, "overwrite", false, "覆盖已有ZIP")
 	f.BoolVar(&o.follow, "follow", false, "持续查看")
 	f.BoolVar(&o.check, "check", false, "仅检查更新")
 	f.BoolVar(&o.help, "help", false, "帮助")
@@ -350,7 +348,6 @@ func (a *app) help() {
   nginx setup                    设置 Nginx 目录（回车自动检测）
   cert list [--filter 域名]       本机证书列表（含序号）
   cert update                    获取最新证书并等待结果
-  cert export 证书名 --out a.zip [--overwrite]
   nginx detect | test            检测/测试 Nginx
   nginx deploy [证书名或序号] [--all-matched] [--baota auto|on|off] [--yes]
   nginx records                  部署记录
@@ -376,8 +373,6 @@ func validateOptions(o options, commands []string) error {
 		extra = []string{"expect-version"}
 	case command == "cert list":
 		extra = []string{"filter"}
-	case strings.HasPrefix(command, "cert export "):
-		extra = []string{"out", "overwrite"}
 	case command == "nginx deploy", strings.HasPrefix(command, "nginx deploy "):
 		extra = []string{"all-matched", "baota", "yes"}
 	case strings.HasPrefix(command, "nginx restore "), strings.HasPrefix(command, "nginx delete "):
