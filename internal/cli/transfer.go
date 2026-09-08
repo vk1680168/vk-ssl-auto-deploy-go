@@ -221,7 +221,11 @@ func (a *app) upgrade(ctx context.Context) error {
 	if started.TaskID == "" {
 		return fmt.Errorf("更新任务编号缺失，结果无法确认")
 	}
-	a.log("INFO", "更新任务 %s 已提交；Ctrl+C 只停止等待", started.TaskID)
+	return a.waitUpgrade(ctx, started.TaskID, check.LatestVersion)
+}
+
+func (a *app) waitUpgrade(ctx context.Context, taskID, targetVersion string) error {
+	a.log("INFO", "更新任务 %s 已提交；Ctrl+C 只停止等待", taskID)
 	p := a.newProgress(0)
 	defer p.end()
 	ticker := time.NewTicker(time.Second)
@@ -235,7 +239,7 @@ func (a *app) upgrade(ctx context.Context) error {
 	local := host == "localhost" || (ip != nil && ip.IsLoopback())
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
-			return fmt.Errorf("已停止等待更新任务 %s，更新继续执行", started.TaskID)
+			return fmt.Errorf("已停止等待更新任务 %s，更新继续执行", taskID)
 		}
 		var envelope struct {
 			HasState bool                `json:"hasState"`
@@ -252,7 +256,7 @@ func (a *app) upgrade(ctx context.Context) error {
 			}
 		}
 		st := envelope.State
-		if envelope.HasState && st.TaskID == started.TaskID {
+		if envelope.HasState && st.TaskID == taskID {
 			lastState = time.Now()
 			if st.Phase != lastPhase {
 				p.end()
@@ -270,18 +274,21 @@ func (a *app) upgrade(ctx context.Context) error {
 				var status struct {
 					Version string `json:"version"`
 				}
-				if err := a.api(ctx, "GET", "/api/cert/status", nil, &status); err == nil && strings.TrimPrefix(status.Version, "v") == strings.TrimPrefix(check.LatestVersion, "v") {
+				if err := a.api(ctx, "GET", "/api/cert/status", nil, &status); err == nil && strings.TrimPrefix(status.Version, "v") == strings.TrimPrefix(targetVersion, "v") {
 					a.log("SUCCESS", "更新完成，后台版本: %s", status.Version)
+					if local && strings.TrimPrefix(a.version, "v") != strings.TrimPrefix(status.Version, "v") {
+						a.upgradedVersion = status.Version
+					}
 					return nil
 				}
 			}
 		} else if time.Since(lastState) > time.Minute {
-			return fmt.Errorf("更新任务 %s 无可用状态，结果无法确认，请查看系统日志", started.TaskID)
+			return fmt.Errorf("更新任务 %s 无可用状态，结果无法确认，请查看系统日志", taskID)
 		}
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
 		}
 	}
-	return fmt.Errorf("更新等待超时，任务 %s 结果无法确认", started.TaskID)
+	return fmt.Errorf("更新等待超时，任务 %s 结果无法确认", taskID)
 }

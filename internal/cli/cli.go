@@ -38,17 +38,20 @@ type options struct {
 }
 
 type app struct {
-	options      options
-	version      string
-	password     string
-	loaded       bool
-	http         *http.Client
-	in           *bufio.Reader
-	interactive  bool
-	out          io.Writer
-	errOut       io.Writer
-	mu           sync.Mutex
-	inputContext context.Context
+	options         options
+	version         string
+	password        string
+	loaded          bool
+	http            *http.Client
+	in              *bufio.Reader
+	interactive     bool
+	out             io.Writer
+	errOut          io.Writer
+	mu              sync.Mutex
+	inputContext    context.Context
+	executablePath  string
+	upgradedVersion string
+	restartOps      *menuRestartOps
 }
 
 // parseOptions allows flags before or after subcommands (including positional
@@ -144,6 +147,13 @@ func Run(args []string, version string) int {
 	if err = validateOptions(o, commands); err != nil {
 		a.log("ERROR", "%v", err)
 		return 2
+	}
+	// 在升级替换磁盘文件前记住实际路径，重启时不能执行旧进程的 /proc/self/exe。
+	if executable, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+			executable = resolved
+		}
+		a.executablePath = executable
 	}
 	if len(commands) == 0 {
 		err = a.menu(ctx)
@@ -334,6 +344,11 @@ func (a *app) dispatch(ctx context.Context, cmd []string) error {
 		return a.status(ctx)
 	case "config":
 		return a.configCommand(ctx, cmd[1:])
+	case "web":
+		if len(cmd) != 1 {
+			return usage("用法: vk-ssl web")
+		}
+		return a.webConsole(ctx)
 	case "cert":
 		return a.certCommand(ctx, cmd[1:])
 	case "nginx":
@@ -371,6 +386,7 @@ func (a *app) help() {
 	fmt.Fprintln(a.out, `vk-ssl - SSL证书终端管理
   vk-ssl                         中文数字菜单
   status                         状态、版本、定时任务
+  web                            显示 Web 控制台地址和口令，自动放行本机防火墙端口
   config show                    查看配置（明文）
   config key                     配置 API Key，首次设置后自动获取证书（config edit 同义）
   nginx setup                    设置 Nginx 目录（回车自动检测）

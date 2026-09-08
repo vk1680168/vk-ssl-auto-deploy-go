@@ -22,6 +22,8 @@ type Server struct {
 	webFS       embed.FS
 	updateSvc   *service.UpdateService
 	healthAddr  string
+	listenAddr  string
+	webConsole  webConsolePreparer
 }
 
 // NewServer 创建新的HTTP服务器
@@ -34,6 +36,8 @@ func NewServer(cfg *config.Config, certSvc *service.CertService, sched *service.
 		webFS:       webFS,
 		updateSvc:   service.NewUpdateService(currentVersion),
 		healthAddr:  "http://127.0.0.1:16001",
+		listenAddr:  "0.0.0.0:16001",
+		webConsole:  service.NewWebConsoleService(),
 	}
 }
 
@@ -106,9 +110,12 @@ func (s *Server) SetupRouter() *gin.Engine {
 		adminAPI.GET("/system/update/check", s.AuthMiddleware(), s.CheckSystemUpdate)
 		adminAPI.POST("/system/update/execute", s.AuthMiddleware(), s.ExecuteSystemUpdate)
 		adminAPI.GET("/system/update/state", s.AuthMiddleware(), s.GetSystemUpdateState)
+		adminAPI.POST("/system/web-console", s.AuthMiddleware(), s.PrepareWebConsole)
 	}
 
 	return r
 }
 
 func (s *Server) SetHealthAddr(addr string) { s.healthAddr = addr }
+
+func (s *Server) SetListenAddr(addr string) { s.listenAddr = addr }

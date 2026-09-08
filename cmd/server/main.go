@@ -83,6 +83,7 @@ func main() {
 		localHost = "::1"
 	}
 	server.SetHealthAddr("http://" + net.JoinHostPort(localHost, strconv.Itoa(*port)))
+	server.SetListenAddr(net.JoinHostPort(*host, strconv.Itoa(*port)))
 	router := server.SetupRouter()
 
 	// 打印启动信息

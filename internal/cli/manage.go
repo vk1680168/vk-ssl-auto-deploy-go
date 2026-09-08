@@ -612,7 +612,7 @@ func (a *app) menu(ctx context.Context) error {
 	}
 	for ctx.Err() == nil {
 		fmt.Fprintf(a.out, "\n════════════════ VK SSL 终端管理 v%s ════════════════\n", strings.TrimPrefix(a.version, "v"))
-		fmt.Fprintln(a.out, "1. 运行状态          2. 配置 API Key\n3. 获取最新证书      4. 本机证书列表\n5. 部署证书到 Nginx  6. Nginx管理\n7. 查看运行日志      8. 程序升级\n9. 服务管理          0. 退出")
+		fmt.Fprintln(a.out, "1. 运行状态          2. 配置 API Key\n3. 获取最新证书      4. 本机证书列表\n5. 部署证书到 Nginx  6. Nginx管理\n7. 查看运行日志      8. 程序升级\n9. 服务管理          10. 进入 Web 端控制台\n0. 退出")
 		choice, err := a.prompt("请选择: ")
 		if err != nil {
 			return err
@@ -664,12 +664,16 @@ func (a *app) menu(ctx context.Context) error {
 				continue
 			}
 			cmd = []string{"service", op}
+		case "10":
+			cmd = []string{"web"}
 		default:
 			a.log("WARNING", "无效选择")
 			continue
 		}
 		if err := a.dispatch(ctx, cmd); err != nil {
 			a.log("ERROR", "%v", err)
+		} else if a.upgradedVersion != "" {
+			return a.restartMenu(ctx, a.upgradedVersion)
 		}
 	}
 	return ctx.Err()
