@@ -105,7 +105,20 @@ func (a *app) configCommand(ctx context.Context, args []string) error {
 		if input == "-" {
 			input = ""
 		}
-		return a.saveConfigValue(ctx, "key", input)
+		snapshot, err := a.configSnapshot(ctx)
+		if err != nil {
+			return err
+		}
+		firstSetup := strings.TrimSpace(snapshot["key"].(string)) == "" && input != ""
+		snapshot["key"] = input
+		if err := a.api(ctx, "POST", "/admin/api/config", snapshot, nil); err != nil {
+			return err
+		}
+		if firstSetup {
+			a.log("INFO", "API Key 首次设置成功，正在获取最新证书...")
+			return a.certCommand(ctx, []string{"update"})
+		}
+		return nil
 	default:
 		return usage("未知配置操作")
 	}
@@ -224,7 +237,14 @@ func (a *app) certCommand(ctx context.Context, args []string) error {
 		if len(args) != 1 {
 			return usage("用法: cert update")
 		}
-		return a.updateCerts(ctx)
+		if err := a.updateCerts(ctx); err != nil {
+			return err
+		}
+		certs, err := a.localCertificates(ctx)
+		if err != nil {
+			return fmt.Errorf("获取最新证书已完成，但读取本机证书列表失败: %w", err)
+		}
+		return a.printLocalCertificates(certs, "")
 	default:
 		return usage("未知证书操作")
 	}

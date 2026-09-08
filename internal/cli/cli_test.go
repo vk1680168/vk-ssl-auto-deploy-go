@@ -294,7 +294,7 @@ func TestSimplifiedMenuEditsKeyAndSetsNginxInSubmenu(t *testing.T) {
 	if err := a.menu(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if saves != 2 || detections != 1 || certLists != 1 || certUpdates != 1 || cfg["key"] != "new-key" || cfg["nginxDir"] != "/usr/sbin/nginx" || cfg["password"] != "keep-password" {
+	if saves != 2 || detections != 1 || certLists != 2 || certUpdates != 1 || cfg["key"] != "new-key" || cfg["nginxDir"] != "/usr/sbin/nginx" || cfg["password"] != "keep-password" {
 		t.Fatalf("wrong menu behavior: saves=%d detections=%d lists=%d updates=%d cfg=%+v", saves, detections, certLists, certUpdates, cfg)
 	}
 	for _, label := range []string{"2. 配置 API Key", "3. 获取最新证书", "4. 本机证书列表", "5. 部署证书到 Nginx", "6. Nginx管理", "7. 查看运行日志", "8. 程序升级", "9. 服务管理", "1. 设置 Nginx 目录"} {

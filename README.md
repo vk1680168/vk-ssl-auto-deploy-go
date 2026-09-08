@@ -121,12 +121,12 @@ chmod +x vk-ssl-auto-deploy-linux-amd64
 vk-ssl                                # 中文数字菜单
 vk-ssl status                         # 后台版本、连接与定时任务
 vk-ssl config show                    # 查看完整配置，密钥和口令明文显示
-vk-ssl config key                     # 只配置 API Key（config edit 同义）
+vk-ssl config key                     # 配置 API Key，首次设置后自动获取证书（config edit 同义）
 vk-ssl nginx setup                    # 设置 Nginx 目录，回车自动检测
 vk-ssl nginx setup --auto             # 自动检测并测试，未配置时保存路径（无需交互）
 vk-ssl cert list                     # 本机证书列表，显示统一序号
 vk-ssl cert list --filter example.com # 按域名过滤，保留原序号
-vk-ssl cert update                    # 获取最新证书，显示日志并等待结果
+vk-ssl cert update                    # 获取最新证书，成功后显示本机证书列表
 vk-ssl nginx detect                   # 检测 Nginx 路径
 vk-ssl nginx test                     # 测试已配置的 Nginx
 vk-ssl nginx deploy                   # 显示本机证书，输入名称或序号后选择站点
@@ -149,6 +149,8 @@ vk-ssl --help
 `证书名`使用 `cert list` 中的名称，不带 `.crt` 等扩展名。本机证书列表和两个部署入口均按证书名排序并生成一致的序号；筛选不会重新编号。部署时先显示完整列表，可以输入证书名或序号，选择以本次显示的列表为准。证书新增或删除后，以最新列表的序号为准。证书 ZIP 请在 Web 管理后台下载。
 
 终端菜单第 **2** 项为“配置 API Key”，只输入一次 API Key 即完成；回车保留当前值，单独输入 `-` 清空。“设置 Nginx 目录”位于“6. Nginx管理”的第 **1** 项，回车或输入 `auto` 会自动检测并保存 Nginx 可执行文件路径，也可手动输入如 `/usr/sbin/nginx` 的路径。检测失败时保留原配置。
+
+API Key 从空值首次设置为非空值并保存成功后，会自动获取最新证书；获取成功后自动显示带序号的本机证书列表。修改已有 API Key、回车保留或清空时不会触发获取。菜单“获取最新证书”和 `cert update` 命令成功后也会自动显示本机证书列表；获取失败或停止等待时，显示对应提示。
 
 第 **3** 项为“获取最新证书”，第 **4** 项为“本机证书列表”，第 **5** 项为“部署证书到 Nginx”。后续依次为 6 Nginx 管理、7 查看运行日志、8 程序升级、9 服务管理，退出仍为 0。Nginx 管理中的“部署证书”保留，两个入口使用相同流程。
 

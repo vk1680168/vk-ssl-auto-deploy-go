@@ -353,11 +353,11 @@ func (a *app) help() {
   vk-ssl                         中文数字菜单
   status                         状态、版本、定时任务
   config show                    查看配置（明文）
-  config key                     只配置 API Key（config edit 同义）
+  config key                     配置 API Key，首次设置后自动获取证书（config edit 同义）
   nginx setup                    设置 Nginx 目录（回车自动检测）
   nginx setup --auto             自动检测并测试 Nginx，未配置时保存路径
   cert list [--filter 域名]       本机证书列表（含序号）
-  cert update                    获取最新证书并等待结果
+  cert update                    获取最新证书，成功后显示本机证书列表
   nginx detect | test            检测/测试 Nginx
   nginx deploy [证书名或序号] [--all-matched] [--baota auto|on|off] [--yes]
   nginx records                  部署记录
