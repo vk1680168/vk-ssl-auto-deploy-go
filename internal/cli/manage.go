@@ -161,20 +161,11 @@ func (a *app) certCommand(ctx context.Context, args []string) error {
 		if len(args) != 1 {
 			return usage("用法: cert list [--filter 域名]")
 		}
-		var certs []service.LocalCertInfo
-		if err := a.api(ctx, "GET", "/admin/api/certs/local", nil, &certs); err != nil {
+		certs, err := a.localCertificates(ctx)
+		if err != nil {
 			return err
 		}
-		sort.SliceStable(certs, func(i, j int) bool { return certs[i].RemainingDays < certs[j].RemainingDays })
-		w := tabwriter.NewWriter(a.out, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "证书名\t域名\t过期时间\t剩余天数\t状态")
-		for _, c := range certs {
-			if a.options.filter != "" && !strings.Contains(strings.ToLower(strings.Join(c.Domains, ",")), strings.ToLower(a.options.filter)) {
-				continue
-			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\n", c.FileName, strings.Join(c.Domains, ","), c.NotAfter.Format("2006-01-02"), c.RemainingDays, c.Status)
-		}
-		return w.Flush()
+		return a.printLocalCertificates(certs, a.options.filter)
 	case "update":
 		if len(args) != 1 {
 			return usage("用法: cert update")
@@ -188,6 +179,67 @@ func (a *app) certCommand(ctx context.Context, args []string) error {
 	default:
 		return usage("未知证书操作")
 	}
+}
+
+func (a *app) localCertificates(ctx context.Context) ([]service.LocalCertInfo, error) {
+	var certs []service.LocalCertInfo
+	if err := a.api(ctx, "GET", "/admin/api/certs/local", nil, &certs); err != nil {
+		return nil, err
+	}
+	// Certificate names, unlike remaining days, do not change on renewal.
+	// Every view numbers the complete list before applying any filter.
+	sort.Slice(certs, func(i, j int) bool { return certs[i].FileName < certs[j].FileName })
+	return certs, nil
+}
+
+func (a *app) printLocalCertificates(certs []service.LocalCertInfo, filter string) error {
+	fmt.Fprintln(a.out, "本机证书列表")
+	if len(certs) == 0 {
+		fmt.Fprintln(a.out, "本机暂无证书，请先获取最新证书")
+		return nil
+	}
+	w := tabwriter.NewWriter(a.out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "序号\t证书名\t域名\t过期时间\t剩余天数\t状态")
+	for i, c := range certs {
+		if filter != "" && !strings.Contains(strings.ToLower(c.FileName+","+strings.Join(c.Domains, ",")), strings.ToLower(filter)) {
+			continue
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%d\t%s\n", i+1, c.FileName, strings.Join(c.Domains, ","), c.NotAfter.Format("2006-01-02"), c.RemainingDays, c.Status)
+	}
+	return w.Flush()
+}
+
+func (a *app) chooseDeploymentCertificate(ctx context.Context, reference string) (string, error) {
+	certs, err := a.localCertificates(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := a.printLocalCertificates(certs, ""); err != nil {
+		return "", err
+	}
+	if len(certs) == 0 {
+		return "", fmt.Errorf("没有可部署的本机证书，请先获取最新证书")
+	}
+	if reference == "" {
+		reference, err = a.prompt("请输入证书名或序号: ")
+		if err != nil {
+			return "", err
+		}
+	}
+	reference = strings.TrimSpace(reference)
+	// Resolve against the displayed snapshot, never a second list request.
+	if number, err := strconv.Atoi(reference); err == nil {
+		if number < 1 || number > len(certs) {
+			return "", usage("无效的证书序号")
+		}
+		return certs[number-1].FileName, nil
+	}
+	for _, cert := range certs {
+		if cert.FileName == reference {
+			return cert.FileName, nil
+		}
+	}
+	return "", usage("无效的证书名或序号，请使用本机证书列表中的名称或序号")
 }
 
 type scanResult struct {
@@ -252,10 +304,22 @@ func (a *app) nginxCommand(ctx context.Context, args []string) error {
 		}
 		return a.api(ctx, "POST", path, map[string]string{"id": args[1]}, nil)
 	case "deploy":
-		if len(args) != 2 {
-			return usage("用法: nginx deploy 证书名 [--all-matched] [--baota auto|on|off] [--yes]")
+		if len(args) > 2 || (len(args) == 1 && !a.interactive) {
+			return usage("用法: nginx deploy [证书名或序号] [--all-matched] [--baota auto|on|off] [--yes]")
 		}
-		return a.deployNginx(ctx, args[1])
+		if !a.interactive && !a.options.allMatched {
+			return usage("非交互部署需要 --all-matched 明确选择站点")
+		}
+		reference := ""
+		if len(args) == 2 {
+			reference = args[1]
+		}
+		name, err := a.chooseDeploymentCertificate(ctx, reference)
+		if err != nil {
+			return err
+		}
+		a.log("INFO", "已选择证书: %s", name)
+		return a.deployNginx(ctx, name)
 	default:
 		return usage("未知 Nginx 操作")
 	}
@@ -269,33 +333,39 @@ func (a *app) deployNginx(ctx context.Context, name string) error {
 	if err := a.api(ctx, "POST", "/admin/api/nginx/scan-servers", map[string]string{"fileName": name}, &scan); err != nil {
 		return err
 	}
-	baota := scan.BaotaDetected && scan.BaotaMappingSafe && len(scan.Matched) > 0
-	for _, s := range scan.Matched {
-		if s.BaotaSiteName == "" {
-			baota = false
-		}
-	}
 	selected := append([]service.NginxServerBlock{}, scan.Matched...)
 	all := append(append([]service.NginxServerBlock{}, scan.Matched...), scan.Partial...)
 	for i, s := range all {
 		kind := "完全匹配（默认选中）"
 		if i >= len(scan.Matched) {
-			kind = "部分匹配"
+			kind = "部分匹配（默认未选中）"
 		}
 		fmt.Fprintf(a.out, "%d. %s [%s] %s:%d 可写=%v\n", i+1, strings.Join(s.ServerNames, ","), kind, s.ConfigFile, s.StartLine, s.Writable)
 	}
 	for _, s := range scan.Unmatched {
 		fmt.Fprintf(a.out, "   %s [不匹配，不可选择]\n", strings.Join(s.ServerNames, ","))
 	}
+	if len(all) == 0 {
+		return fmt.Errorf("没有匹配的可部署站点")
+	}
 	if !a.options.allMatched {
-		input, err := a.prompt("选择站点编号（逗号分隔，回车采用默认）: ")
+		fmt.Fprintln(a.out, "部署范围：\n1. 只部署完全匹配的站点（默认）\n2. 部署完全匹配+部分匹配的站点\n3. 自定义输入站点编号")
+		choice, err := a.prompt("请选择部署范围 [1]: ")
 		if err != nil {
 			return err
 		}
-		if input != "" {
+		switch choice {
+		case "", "1":
+		case "2":
+			selected = all
+		case "3":
+			input, err := a.prompt("请输入站点编号（逗号分隔，例如 1,3）: ")
+			if err != nil {
+				return err
+			}
 			selected = nil
 			seen := map[int]bool{}
-			for _, v := range strings.Split(input, ",") {
+			for _, v := range strings.Split(strings.ReplaceAll(input, "，", ","), ",") {
 				n, err := strconv.Atoi(strings.TrimSpace(v))
 				if err != nil || n < 1 || n > len(all) {
 					return usage("无效的站点编号")
@@ -305,10 +375,20 @@ func (a *app) deployNginx(ctx context.Context, name string) error {
 					seen[n] = true
 				}
 			}
+		default:
+			return usage("无效的部署范围，请选择 1、2 或 3")
 		}
 	}
 	if len(selected) == 0 {
-		return fmt.Errorf("没有选中可部署站点")
+		return fmt.Errorf("没有选中可部署站点；如需部署部分匹配站点，请选择范围 2 或 3")
+	}
+	baota := scan.BaotaDetected && scan.BaotaMappingSafe
+	fmt.Fprintln(a.out, "已选站点：")
+	for _, s := range selected {
+		fmt.Fprintf(a.out, "  %s (%s:%d)\n", strings.Join(s.ServerNames, ","), s.ConfigFile, s.StartLine)
+		if s.BaotaSiteName == "" {
+			baota = false
+		}
 	}
 	if scan.BaotaMappingMessage != "" {
 		a.log("WARNING", "%s", scan.BaotaMappingMessage)
@@ -351,7 +431,7 @@ func (a *app) menu(ctx context.Context) error {
 		return usage("数字菜单需要交互终端；请指定子命令")
 	}
 	for ctx.Err() == nil {
-		fmt.Fprintln(a.out, "\n════════════════ VK SSL 终端管理 ════════════════\n1. 运行状态          2. 配置 API Key\n3. 设置 Nginx 目录   4. 证书列表\n5. 更新证书          6. 导出证书ZIP\n7. Nginx管理         8. 查看运行日志\n9. 程序升级         10. 服务管理\n0. 退出")
+		fmt.Fprintln(a.out, "\n════════════════ VK SSL 终端管理 ════════════════\n1. 运行状态          2. 配置 API Key\n3. 设置 Nginx 目录   4. 获取最新证书\n5. 本机证书列表      6. 部署证书到 Nginx\n7. 导出证书ZIP       8. Nginx管理\n9. 查看运行日志     10. 程序升级\n11. 服务管理\n0. 退出")
 		choice, err := a.prompt("请选择: ")
 		if err != nil {
 			return err
@@ -367,11 +447,13 @@ func (a *app) menu(ctx context.Context) error {
 		case "3":
 			cmd = []string{"nginx", "setup"}
 		case "4":
-			cmd = []string{"cert", "list"}
-		case "5":
 			cmd = []string{"cert", "update"}
+		case "5":
+			cmd = []string{"cert", "list"}
 		case "6":
-			name, e := a.prompt("证书名（可从证书列表获取）: ")
+			cmd = []string{"nginx", "deploy"}
+		case "7":
+			name, e := a.prompt("证书名（可从本机证书列表获取）: ")
 			if e != nil {
 				return e
 			}
@@ -381,7 +463,7 @@ func (a *app) menu(ctx context.Context) error {
 			}
 			a.options.out = out
 			cmd = []string{"cert", "export", name}
-		case "7":
+		case "8":
 			fmt.Fprintln(a.out, "1. 自动检测  2. 测试  3. 部署证书  4. 部署记录  5. 还原记录  6. 删除记录  0. 返回")
 			v, e := a.prompt("请选择: ")
 			if e != nil {
@@ -392,22 +474,18 @@ func (a *app) menu(ctx context.Context) error {
 				continue
 			}
 			cmd = []string{"nginx", op}
-			if op == "deploy" || op == "restore" || op == "delete" {
-				label := "记录ID: "
-				if op == "deploy" {
-					label = "证书名: "
-				}
-				v, e := a.prompt(label)
+			if op == "restore" || op == "delete" {
+				v, e := a.prompt("记录ID: ")
 				if e != nil {
 					return e
 				}
 				cmd = append(cmd, v)
 			}
-		case "8":
-			cmd = []string{"logs"}
 		case "9":
-			cmd = []string{"upgrade"}
+			cmd = []string{"logs"}
 		case "10":
+			cmd = []string{"upgrade"}
+		case "11":
 			fmt.Fprintln(a.out, "1. 状态  2. 启动  3. 停止  4. 重启  0. 返回")
 			v, e := a.prompt("请选择: ")
 			if e != nil {

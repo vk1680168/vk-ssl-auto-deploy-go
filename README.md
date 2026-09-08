@@ -120,12 +120,15 @@ vk-ssl status                         # 后台版本、连接与定时任务
 vk-ssl config show                    # 查看完整配置，密钥和口令明文显示
 vk-ssl config key                     # 只配置 API Key（config edit 同义）
 vk-ssl nginx setup                    # 设置 Nginx 目录，回车自动检测
-vk-ssl cert list --filter example.com # 按域名过滤
-vk-ssl cert update                    # 提交任务，显示日志并等待结果
+vk-ssl cert list                     # 本机证书列表，显示统一序号
+vk-ssl cert list --filter example.com # 按域名过滤，保留原序号
+vk-ssl cert update                    # 获取最新证书，显示日志并等待结果
 vk-ssl cert export example.com --out ./example.com.zip
 vk-ssl nginx detect                   # 检测 Nginx 路径
 vk-ssl nginx test                     # 测试已配置的 Nginx
-vk-ssl nginx deploy example.com       # 交互选择站点并部署
+vk-ssl nginx deploy                   # 显示本机证书，输入名称或序号后选择站点
+vk-ssl nginx deploy example.com       # 指定证书名称并选择站点
+vk-ssl nginx deploy 2                 # 使用本机证书列表中的序号
 vk-ssl nginx records                  # 查看部署记录
 vk-ssl nginx restore 记录ID           # 还原记录
 vk-ssl nginx delete 记录ID            # 删除记录
@@ -140,9 +143,13 @@ vk-ssl service restart                # 重启
 vk-ssl --help
 ```
 
-`证书名`使用 `cert list` 中的名称，不带 `.crt` 等扩展名。ZIP 默认拒绝覆盖已有文件；确需覆盖时添加 `--overwrite`。下载不完整、ZIP 无效或写入失败时，不会留下最终输出文件。
+`证书名`使用 `cert list` 中的名称，不带 `.crt` 等扩展名。本机证书列表和两个部署入口均按证书名排序并生成一致的序号；筛选不会重新编号。部署时先显示完整列表，可以输入证书名或序号，选择以本次显示的列表为准。证书新增或删除后，以最新列表的序号为准。ZIP 导出仍使用证书名，默认拒绝覆盖已有文件；确需覆盖时添加 `--overwrite`。下载不完整、ZIP 无效或写入失败时，不会留下最终输出文件。
 
-终端菜单第 **2** 项为“配置 API Key”，只输入一次 API Key 即完成；回车保留当前值，单独输入 `-` 清空。第 **3** 项为“设置 Nginx 目录”，回车或输入 `auto` 会自动检测并保存 Nginx 可执行文件路径，也可手动输入如 `/usr/sbin/nginx` 的路径。检测失败时保留原配置。原证书列表及后续菜单依次顺延为第 4～10 项，退出仍为 0。
+终端菜单第 **2** 项为“配置 API Key”，只输入一次 API Key 即完成；回车保留当前值，单独输入 `-` 清空。第 **3** 项为“设置 Nginx 目录”，回车或输入 `auto` 会自动检测并保存 Nginx 可执行文件路径，也可手动输入如 `/usr/sbin/nginx` 的路径。检测失败时保留原配置。
+
+第 **4** 项为“获取最新证书”，第 **5** 项为“本机证书列表”，第 **6** 项为“部署证书到 Nginx”。后续依次为 7 导出证书 ZIP、8 Nginx 管理、9 查看运行日志、10 程序升级、11 服务管理，退出仍为 0。Nginx 管理中的“部署证书”保留，两个入口使用相同流程。
+
+部署时先显示带编号的站点及匹配情况，再选择部署范围：**1 只部署完全匹配的站点**（回车默认）、**2 部署完全匹配+部分匹配的站点**、**3 自定义输入站点编号**。仅选择 3 时再输入逗号分隔的站点编号，例如 `1,3`。部分匹配站点默认不选中，不匹配站点不能选择；没有完全匹配站点时，也不会自动改选部分匹配站点。
 
 终端仅支持修改 API Key 和 Nginx 目录，其他配置请在 Web 管理后台修改；不再提供完整配置文件提交命令 `config apply`。设置其中一项会保留其余配置。所有终端输入正常回显，API Key 当前值和 `config show` 的配置查看结果均明文显示。
 

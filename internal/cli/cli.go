@@ -348,11 +348,11 @@ func (a *app) help() {
   config show                    查看配置（明文）
   config key                     只配置 API Key（config edit 同义）
   nginx setup                    设置 Nginx 目录（回车自动检测）
-  cert list [--filter 域名]       证书列表
-  cert update                    更新证书并等待结果
+  cert list [--filter 域名]       本机证书列表（含序号）
+  cert update                    获取最新证书并等待结果
   cert export 证书名 --out a.zip [--overwrite]
   nginx detect | test            检测/测试 Nginx
-  nginx deploy 证书名 [--all-matched] [--baota auto|on|off] [--yes]
+  nginx deploy [证书名或序号] [--all-matched] [--baota auto|on|off] [--yes]
   nginx records                  部署记录
   nginx restore|delete 记录ID [--yes]
   logs [--follow]                最近100条/持续系统日志
@@ -378,7 +378,7 @@ func validateOptions(o options, commands []string) error {
 		extra = []string{"filter"}
 	case strings.HasPrefix(command, "cert export "):
 		extra = []string{"out", "overwrite"}
-	case strings.HasPrefix(command, "nginx deploy "):
+	case command == "nginx deploy", strings.HasPrefix(command, "nginx deploy "):
 		extra = []string{"all-matched", "baota", "yes"}
 	case strings.HasPrefix(command, "nginx restore "), strings.HasPrefix(command, "nginx delete "):
 		extra = []string{"yes"}
