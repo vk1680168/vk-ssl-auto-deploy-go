@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"sync"
 )
 
@@ -72,7 +73,7 @@ func (c *Config) Save() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(c.filePath, data, 0644)
+	return writeAtomic(c.filePath, data)
 }
 
 // toJSON 返回可序列化的配置（排除私有字段）
@@ -166,17 +167,50 @@ func (c *Config) GetCallbackIPWhitelist() []string {
 // Update 更新配置
 func (c *Config) Update(key, certSaveDir, nginxDir, password string, enableAPI bool, domains, callbackCommand, callbackIPWhitelist []string) error {
 	c.mu.Lock()
-	c.Key = key
-	c.CertSaveDir = certSaveDir
-	c.NginxDir = nginxDir
-	c.Password = password
-	c.EnableAPI = enableAPI
-	c.Domains = domains
-	c.CallbackCommand = callbackCommand
-	c.CallbackIPWhitelist = callbackIPWhitelist
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	next := &Config{Key: key, CertSaveDir: certSaveDir, NginxDir: nginxDir, Password: password, EnableAPI: enableAPI,
+		Domains: append([]string{}, domains...), CallbackCommand: append([]string{}, callbackCommand...), CallbackIPWhitelist: append([]string{}, callbackIPWhitelist...)}
+	data, err := json.MarshalIndent(next.toJSON(), "", "\t")
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic(c.filePath, data); err != nil {
+		return err
+	}
+	c.Key, c.CertSaveDir, c.NginxDir, c.Password, c.EnableAPI = next.Key, next.CertSaveDir, next.NginxDir, next.Password, next.EnableAPI
+	c.Domains, c.CallbackCommand, c.CallbackIPWhitelist = next.Domains, next.CallbackCommand, next.CallbackIPWhitelist
+	return nil
+}
 
-	return c.Save()
+// Snapshot serializes one consistent configuration, without exposing its mutex.
+func (c *Config) Snapshot() map[string]interface{} {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	m := c.toJSON()
+	m["domains"] = append([]string{}, c.Domains...)
+	m["callbackCommand"] = append([]string{}, c.CallbackCommand...)
+	m["callbackIpWhitelist"] = append([]string{}, c.CallbackIPWhitelist...)
+	return m
+}
+
+func writeAtomic(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".config-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // GetFilePath 获取配置文件路径

@@ -73,16 +73,7 @@ func (s *Server) GetConfig(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"code": 0,
 		"msg":  "success",
-		"data": gin.H{
-			"key":                 s.config.Key,
-			"certSaveDir":         s.config.CertSaveDir,
-			"nginxDir":            s.config.NginxDir,
-			"domains":             s.config.Domains,
-			"callbackCommand":     s.config.CallbackCommand,
-			"password":            s.config.Password,
-			"enableAPI":           s.config.EnableAPI,
-			"callbackIpWhitelist": s.config.CallbackIPWhitelist,
-		},
+		"data": s.config.Snapshot(),
 	})
 }
 
