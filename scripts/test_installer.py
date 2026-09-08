@@ -50,6 +50,16 @@ class InstallerTest(unittest.TestCase):
                        b'    [ -f "$VK_TEST_ROOT/health-checked" ] || exit 10\n'
                        b'    if IFS= read -r input; then exit 11; fi\n'
                        b'    [ "${VK_TEST_NGINX_FAIL:-0}" != 1 ]; exit $? ;;\n'
+                       b'  *" status "*) ;;\n'
+                       b'  *" cli "*)\n'
+                       b'    printf "%s\\n" "$@" > "$VK_TEST_ROOT/menu.args"\n'
+                       b'    [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || exit 12\n'
+                       b'    grep -q \'"phase":"done"\' "$VK_SSL_STATE_PATH" || exit 13\n'
+                       b'    if { : >&9; } 2>/dev/null; then exit 14; fi\n'
+                       b'    if compgen -G "$VK_SSL_INSTALL_DIR/.vk-ssl-headers.*" >/dev/null; then exit 15; fi\n'
+                       b'    [ -f "$VK_TEST_ROOT/nginx-setup.args" ] || exit 16\n'
+                       b'    touch "$VK_TEST_ROOT/menu-ready"\n'
+                       b'    exit "${VK_TEST_MENU_EXIT:-0}" ;;\n'
                        b'esac\n'
                        b'[ "${VK_TEST_HEALTH_FAIL:-0}" != 1 ] || exit 1\n'
                        b'touch "$VK_TEST_ROOT/health-checked"\nexit 0\n' + b"# padding\n" * 40000)
@@ -141,12 +151,12 @@ esac
         assert self.root.name.startswith("vk-ssl-installer-test-")
         self.tmp.cleanup()
 
-    def run_installer(self, update=False, piped=False):
+    def run_installer(self, update=False, piped=False, terminal=False):
         script = REPO / ("update.sh" if update else "install.sh")
         command = [BASH] if piped else [BASH, posix(script)]
         result = subprocess.run(command, input=script.read_bytes() if piped else None,
-                                env=self.env, capture_output=True, timeout=30)
-        result.text = (result.stdout + result.stderr).decode("utf-8", errors="replace")
+                                env=self.env, capture_output=not terminal, timeout=30)
+        result.text = ((result.stdout or b"") + (result.stderr or b"")).decode("utf-8", errors="replace")
         return result
 
     def old_install(self, version="3.0.0"):
@@ -173,6 +183,39 @@ esac
         self.assertEqual(self.state()["totalBytes"], len(self.binary))
         self.assertEqual(self.state()["taskId"], "fixture-task")
         self.assertIn('cli "$@"', (self.root / "vk-ssl").read_text())
+        self.assertFalse((self.root / "menu.args").exists())
+
+    @unittest.skipUnless(os.isatty(1) and os.isatty(2), "requires terminal stdout and stderr")
+    def test_terminal_piped_install_opens_menu_with_custom_paths(self):
+        config_path = posix(self.root / "config with spaces.json")
+        health_addr = "http://127.0.0.1:19001"
+        self.env["VK_SSL_CONFIG_PATH"] = config_path
+        self.env["VK_SSL_HEALTH_ADDR"] = health_addr
+        result = self.run_installer(piped=True, terminal=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue((self.root / "menu-ready").exists())
+        self.assertEqual((self.root / "menu.args").read_text().splitlines(),
+                         ["cli", "--config", config_path, "--addr", health_addr])
+        self.assertEqual(self.state()["phase"], "done")
+
+    @unittest.skipUnless(os.isatty(1) and os.isatty(2), "requires terminal stdout and stderr")
+    def test_terminal_reinstall_opens_menu_and_keeps_success_on_menu_exit(self):
+        old = self.old_install()
+        self.env["VK_TEST_MENU_EXIT"] = "130"
+        result = self.run_installer(piped=True, terminal=True)
+        self.assertEqual(result.returncode, 130)
+        self.assertTrue((self.root / "menu-ready").exists())
+        self.assertEqual(self.state()["phase"], "done")
+        self.assertEqual(old.read_bytes(), self.binary)
+        self.assertNotIn("stop", (self.root / "systemctl.log").read_text())
+
+    @unittest.skipUnless(os.isatty(1) and os.isatty(2), "requires terminal stdout and stderr")
+    def test_terminal_update_does_not_open_another_menu(self):
+        self.old_install()
+        result = self.run_installer(update=True, piped=True, terminal=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.state()["phase"], "done")
+        self.assertFalse((self.root / "menu.args").exists())
 
     def test_unknown_length(self):
         self.mode = "unknown"

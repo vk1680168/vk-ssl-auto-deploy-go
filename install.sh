@@ -280,6 +280,20 @@ info "安装目录: $INSTALL_DIR"
 info "可执行文件: $BIN_PATH"
 info "服务名称: $SERVICE_NAME"
 info "后台地址: ${HEALTH_ADDR}/admin"
-info "输入 vk-ssl 进入终端管理"
 printf '\n  常用命令:\n    终端管理:  vk-ssl\n    查看状态:  systemctl status %s\n    查看日志:  journalctl -u %s -f\n    重启服务:  systemctl restart %s\n    停止服务:  systemctl stop %s\n\n' "$SERVICE_NAME" "$SERVICE_NAME" "$SERVICE_NAME" "$SERVICE_NAME" >&2
 printf '    卸载服务:  systemctl stop %s && systemctl disable %s && rm /etc/systemd/system/%s.service && systemctl daemon-reload\n\n' "$SERVICE_NAME" "$SERVICE_NAME" "$SERVICE_NAME" >&2
+
+# curl | bash 的标准输入仍是脚本管道，菜单必须重新连接用户的控制终端。
+# update.sh / 后台更新不打开菜单，无终端或重定向输出时也直接完成安装。
+if [ "$UPDATE_ONLY" = false ] && [ "${VK_SSL_LOCK_HELD:-0}" != 1 ] && [ -t 1 ] && [ -t 2 ]; then
+  if { exec 3<> /dev/tty; } 2>/dev/null; then
+    info "正在进入 vk-ssl 终端管理..."
+    [ -z "$HEADERS" ] || rm -f -- "$HEADERS"
+    HEADERS=''
+    # 安装已经成功；先释放锁并取消安装回滚陷阱，再交给终端管理进程。
+    exec 9>&-
+    trap - EXIT INT TERM
+    exec "$BIN_PATH" cli --config "$CONFIG_PATH" --addr "$HEALTH_ADDR" <&3 >&3 2>&3 3>&-
+  fi
+fi
+info "输入 vk-ssl 进入终端管理"

@@ -131,9 +131,7 @@ func (a *app) streamLogs(ctx context.Context) func() {
 			if t, err := time.Parse("2006-01-02 15:04:05", stamp); err == nil {
 				stamp = t.Format("2006/01/02 15:04:05")
 			}
-			a.mu.Lock()
-			fmt.Fprintf(a.errOut, "%s [%s] %s\n", stamp, strings.ToUpper(msg.Type), msg.Message)
-			a.mu.Unlock()
+			a.printLog(stamp, msg.Type, msg.Message)
 		}
 	}()
 	return func() { once.Do(func() { conn.Close(); <-done }) }

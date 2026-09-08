@@ -128,12 +128,12 @@ func parseOptions(args []string) (options, []string, error) {
 
 func Run(args []string, version string) int {
 	o, commands, err := parseOptions(args)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "[ERROR]", err)
-		return 2
-	}
 	a := &app{options: o, version: version, in: bufio.NewReader(os.Stdin), interactive: term.IsTerminal(int(os.Stdin.Fd())), out: os.Stdout, errOut: os.Stderr,
 		http: &http.Client{Timeout: o.timeout, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}}
+	if err != nil {
+		a.printLog("", "ERROR", err.Error())
+		return 2
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	a.inputContext = ctx
@@ -162,9 +162,7 @@ func Run(args []string, version string) int {
 }
 
 func (a *app) log(level, format string, args ...interface{}) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	fmt.Fprintf(a.errOut, "%s [%s] %s\n", time.Now().Format("2006/01/02 15:04:05"), level, fmt.Sprintf(format, args...))
+	a.printLog(time.Now().Format("2006/01/02 15:04:05"), level, fmt.Sprintf(format, args...))
 }
 
 func (a *app) credentials() error {
@@ -308,6 +306,16 @@ func (a *app) system(ctx context.Context, name string, args ...string) error {
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdout, cmd.Stderr = a.out, a.errOut
+	if name == "journalctl" && terminalLogColorsEnabled(a.out) {
+		output := &terminalLogWriter{out: a.out}
+		cmd.Stdout = output
+		err := cmd.Run()
+		flushErr := output.Flush()
+		if err != nil {
+			return err
+		}
+		return flushErr
+	}
 	return cmd.Run()
 }
 
