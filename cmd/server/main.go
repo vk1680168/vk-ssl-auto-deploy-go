@@ -22,7 +22,7 @@ var (
 
 func main() {
 	// 命令行参数
-	port := flag.Int("port", 6001, "服务端口")
+	port := flag.Int("port", 16001, "服务端口")
 	host := flag.String("host", "0.0.0.0", "监听地址")
 	configFile := flag.String("config", "", "配置文件路径")
 	showVersion := flag.Bool("version", false, "显示版本信息")

@@ -27,7 +27,7 @@ curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh |
 - 检测 CPU 架构（amd64 / arm64）
 - 下载对应版本的可执行文件到 `/vk-ssl` 目录
 - 配置 systemd 服务并设置开机自启
-- 启动服务（默认端口 6001）
+- 启动服务（默认端口 16001）
 
 如果检测到已有安装，会自动执行**升级流程**（备份旧版本、停止服务、下载新版本、重启服务）。
 
@@ -59,19 +59,19 @@ systemctl stop vk-ssl-auto-deploy && systemctl disable vk-ssl-auto-deploy && rm 
 
 ```bash
 chmod +x vk-ssl-auto-deploy-linux-amd64
-./vk-ssl-auto-deploy-linux-amd64 -port 6001
+./vk-ssl-auto-deploy-linux-amd64 -port 16001
 ```
 
 ## 管理后台使用说明
 
 ### 访问管理后台
 
-打开浏览器访问：`http://服务器IP:6001/admin`
+打开浏览器访问：`http://服务器IP:16001/admin`
 
 首次访问，系统会弹出身份验证窗口要求输入访问口令。
 
 - **初始口令**：`admin@123456`
-- 必须开放服务器的 6001 端口，否则无法进入证书管理后台
+- 必须开放服务器的 16001 端口，否则无法进入证书管理后台
 
 ### 操作面板
 
@@ -229,7 +229,7 @@ Nginx 路径支持两个辅助操作：
 ## 命令行参数
 
 ```
--port    服务端口（默认：6001）
+-port    服务端口（默认：16001）
 -host    监听地址（默认：0.0.0.0）
 -config  配置文件路径（默认：可执行文件同目录下的 config.json）
 -version 显示版本信息

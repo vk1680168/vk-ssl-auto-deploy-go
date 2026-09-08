@@ -11,7 +11,7 @@ if [ -z "$VERSION" ]; then
     exit 1
 fi
 BASE_URL="https://gitee.com/vk168/vk-ssl-auto-deploy-go/releases/download/${VERSION}"
-PORT=6001
+PORT=16001
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -57,7 +57,7 @@ if [ "$IS_UPGRADE" = true ]; then
     sleep 1
 fi
 
-# ========== 释放端口 6001 ==========
+# ========== 释放端口 16001 ==========
 get_port_pids() {
     local pids=""
     if command -v lsof &>/dev/null; then
