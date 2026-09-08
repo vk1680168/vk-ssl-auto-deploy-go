@@ -118,8 +118,8 @@ chmod +x vk-ssl-auto-deploy-linux-amd64
 vk-ssl                                # 中文数字菜单
 vk-ssl status                         # 后台版本、连接与定时任务
 vk-ssl config show                    # 查看完整配置，密钥和口令明文显示
-vk-ssl config edit                    # 交互修改基本/高级配置
-vk-ssl config apply --file config.json # 提交完整配置
+vk-ssl config key                     # 只配置 API Key（config edit 同义）
+vk-ssl nginx setup                    # 设置 Nginx 目录，回车自动检测
 vk-ssl cert list --filter example.com # 按域名过滤
 vk-ssl cert update                    # 提交任务，显示日志并等待结果
 vk-ssl cert export example.com --out ./example.com.zip
@@ -142,7 +142,9 @@ vk-ssl --help
 
 `证书名`使用 `cert list` 中的名称，不带 `.crt` 等扩展名。ZIP 默认拒绝覆盖已有文件；确需覆盖时添加 `--overwrite`。下载不完整、ZIP 无效或写入失败时，不会留下最终输出文件。
 
-配置编辑时回车保留当前值，单独输入 `-` 清空；数组使用 JSON，例如 `["example.com"]`。Nginx 路径可输入 `auto` 自动检测。终端中的所有输入正常回显，API Key、管理口令的当前值及配置查看结果均明文显示。完整配置提交必须包含本 README 配置示例中的全部字段，防止遗漏字段被清空。
+终端菜单第 **2** 项为“配置 API Key”，只输入一次 API Key 即完成；回车保留当前值，单独输入 `-` 清空。第 **3** 项为“设置 Nginx 目录”，回车或输入 `auto` 会自动检测并保存 Nginx 可执行文件路径，也可手动输入如 `/usr/sbin/nginx` 的路径。检测失败时保留原配置。原证书列表及后续菜单依次顺延为第 4～10 项，退出仍为 0。
+
+终端仅支持修改 API Key 和 Nginx 目录，其他配置请在 Web 管理后台修改；不再提供完整配置文件提交命令 `config apply`。设置其中一项会保留其余配置。所有终端输入正常回显，API Key 当前值和 `config show` 的配置查看结果均明文显示。
 
 ### 自动化与自定义地址
 

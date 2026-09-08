@@ -29,7 +29,7 @@ func (e usageError) Error() string { return e.message }
 func usage(message string) error   { return usageError{message} }
 
 type options struct {
-	addr, config, out, file, filter, baota          string
+	addr, config, out, filter, baota                string
 	yes, allMatched, overwrite, follow, check, help bool
 	expectedVersion                                 string
 	timeout                                         time.Duration
@@ -60,7 +60,6 @@ func parseOptions(args []string) (options, []string, error) {
 	f.StringVar(&o.addr, "addr", "http://127.0.0.1:16001", "后台地址")
 	f.StringVar(&o.config, "config", "", "配置路径")
 	f.StringVar(&o.out, "out", "", "ZIP输出路径")
-	f.StringVar(&o.file, "file", "", "完整配置JSON文件")
 	f.StringVar(&o.filter, "filter", "", "域名过滤")
 	f.StringVar(&o.expectedVersion, "expect-version", "", "状态检查预期版本")
 	f.DurationVar(&o.timeout, "timeout", 2*time.Minute, "单次请求超时")
@@ -346,8 +345,9 @@ func (a *app) help() {
 	fmt.Fprintln(a.out, `vk-ssl - SSL证书终端管理
   vk-ssl                         中文数字菜单
   status                         状态、版本、定时任务
-  config show | edit             配置查看（明文）/交互修改
-  config apply --file config.json 提交完整配置（必须包含全部字段）
+  config show                    查看配置（明文）
+  config key                     只配置 API Key（config edit 同义）
+  nginx setup                    设置 Nginx 目录（回车自动检测）
   cert list [--filter 域名]       证书列表
   cert update                    更新证书并等待结果
   cert export 证书名 --out a.zip [--overwrite]
@@ -363,6 +363,7 @@ func (a *app) help() {
   --config 路径                 只读获取本机访问口令
   --timeout 2m                  单次 HTTP 请求超时
   --help                        显示帮助
+终端只配置 API Key 和 Nginx 目录，其他配置请在 Web 管理后台修改。
 Ctrl+C 停止查看/等待，已提交的后台任务继续执行。`)
 }
 
@@ -373,8 +374,6 @@ func validateOptions(o options, commands []string) error {
 	switch {
 	case command == "status":
 		extra = []string{"expect-version"}
-	case command == "config apply":
-		extra = []string{"file"}
 	case command == "cert list":
 		extra = []string{"filter"}
 	case strings.HasPrefix(command, "cert export "):

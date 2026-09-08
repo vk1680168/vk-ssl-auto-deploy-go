@@ -112,15 +112,15 @@ func TestCredentialsReadOnlyAndVisibleConfig(t *testing.T) {
 	}
 	output.Reset()
 	a.interactive = true
-	a.in = bufio.NewReader(strings.NewReader("new-api-key\n\n\nnew-password\n\n\n\n\n"))
+	a.in = bufio.NewReader(strings.NewReader("new-api-key\n"))
 	if err := a.configCommand(context.Background(), []string{"edit"}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), `API Key ["api-secret"]`) || !strings.Contains(output.String(), `管理后台口令 ["password-secret"]`) || strings.Contains(output.String(), "********") {
-		t.Fatal("edit prompts hid current values")
+	if !strings.Contains(output.String(), "API Key [api-secret]") || strings.Contains(output.String(), "管理后台口令") || strings.Contains(output.String(), "证书保存目录") || strings.Contains(output.String(), "********") {
+		t.Fatal("edit must show the current API Key and only prompt for that field")
 	}
-	if submitted["key"] != "new-api-key" || submitted["password"] != "new-password" || submitted["certSaveDir"] != "certs" {
-		t.Fatalf("edit did not use normal line input or preserve unchanged fields: %+v", submitted)
+	if submitted["key"] != "new-api-key" || submitted["password"] != "password-secret" || submitted["certSaveDir"] != "certs" {
+		t.Fatalf("API Key edit changed unrelated fields: %+v", submitted)
 	}
 }
 
@@ -254,11 +254,127 @@ func TestProgressNonTTYAndZeroUnknownTotal(t *testing.T) {
 	}
 }
 
-func TestConfigApplyRequiresCompletePayload(t *testing.T) {
+func TestConfigSnapshotRequiresCompletePayload(t *testing.T) {
 	var input map[string]interface{}
 	json.Unmarshal([]byte(`{"key":"k"}`), &input)
-	if validateConfig(input) == nil {
+	if validateConfigSnapshot(input) == nil {
 		t.Fatal("partial config could erase other fields")
+	}
+}
+
+func TestTerminalRejectsWholeConfigApplyAndNoninteractiveSetup(t *testing.T) {
+	a, _ := testApp(t, func(w http.ResponseWriter, r *http.Request) { t.Error("rejected operation contacted backend") })
+	for _, cmd := range [][]string{{"config", "apply"}, {"config", "key"}, {"config", "edit"}, {"nginx", "setup"}} {
+		if err := a.dispatch(context.Background(), cmd); err == nil {
+			t.Fatalf("accepted unsupported operation: %v", cmd)
+		}
+	}
+	if _, _, err := parseOptions([]string{"config", "apply", "--file", "config.json"}); err == nil {
+		t.Fatal("whole-config file input is still accepted")
+	}
+}
+
+const terminalConfigFixture = `{"key":"original-key","password":"keep-password","certSaveDir":"/custom/certs","nginxDir":"/old/nginx","domains":["example.com"],"callbackCommand":["echo keep"],"enableAPI":true,"callbackIpWhitelist":["127.0.0.1"]}`
+
+func TestNginxSetupOnlyChangesNginxPath(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, detected string
+		failDetection         bool
+	}{
+		{"enter-detects", "\n", "/detected/nginx", false},
+		{"auto-detects", "auto\n", "/detected/nginx", false},
+		{"manual", "/custom path/nginx\n", "", false},
+		{"detection-failure", "\n", "", true},
+		{"empty-detection", "\n", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var submitted map[string]interface{}
+			detected := false
+			a, _ := testApp(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/admin/api/detect-nginx":
+					detected = true
+					if tc.failDetection {
+						fmt.Fprint(w, `{"code":500,"msg":"未找到 Nginx"}`)
+						return
+					}
+					json.NewEncoder(w).Encode(map[string]interface{}{"code": 0, "data": map[string]string{"nginxPath": tc.detected}})
+				case r.URL.Path == "/admin/api/config" && r.Method == "GET":
+					fmt.Fprintf(w, `{"code":0,"data":%s}`, terminalConfigFixture)
+				case r.URL.Path == "/admin/api/config" && r.Method == "POST":
+					if err := json.NewDecoder(r.Body).Decode(&submitted); err != nil {
+						t.Error(err)
+					}
+					fmt.Fprint(w, `{"code":0,"msg":"success"}`)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+			})
+			a.interactive = true
+			a.in = bufio.NewReader(strings.NewReader(tc.input))
+			err := a.nginxCommand(context.Background(), []string{"setup"})
+			if tc.name == "detection-failure" || tc.name == "empty-detection" {
+				if err == nil || submitted != nil {
+					t.Fatalf("failed detection saved config: %v, %+v", err, submitted)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want map[string]interface{}
+			json.Unmarshal([]byte(terminalConfigFixture), &want)
+			want["nginxDir"] = tc.detected
+			if tc.name == "manual" {
+				want["nginxDir"] = strings.TrimSpace(tc.input)
+			}
+			gotJSON, _ := json.Marshal(submitted)
+			wantJSON, _ := json.Marshal(want)
+			if !bytes.Equal(gotJSON, wantJSON) || detected != (tc.name != "manual") {
+				t.Fatalf("unexpected config: %s, detected=%v", gotJSON, detected)
+			}
+		})
+	}
+}
+
+func TestSimplifiedMenuEditsKeyThenDetectsNginxAtOptionThree(t *testing.T) {
+	var cfg map[string]interface{}
+	json.Unmarshal([]byte(terminalConfigFixture), &cfg)
+	saves, detections, certLists := 0, 0, 0
+	a, output := testApp(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/admin/api/config":
+			if r.Method == "POST" {
+				saves++
+				if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+					t.Error(err)
+				}
+				fmt.Fprint(w, `{"code":0,"msg":"success"}`)
+			} else {
+				json.NewEncoder(w).Encode(map[string]interface{}{"code": 0, "data": cfg})
+			}
+		case "/admin/api/detect-nginx":
+			detections++
+			fmt.Fprint(w, `{"code":0,"data":{"nginxPath":"/usr/sbin/nginx"}}`)
+		case "/admin/api/certs/local":
+			certLists++
+			fmt.Fprint(w, `{"code":0,"data":[]}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+		}
+	})
+	a.interactive = true
+	a.in = bufio.NewReader(strings.NewReader("2\nnew-key\n3\n\n4\n0\n"))
+	if err := a.menu(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if saves != 2 || detections != 1 || certLists != 1 || cfg["key"] != "new-key" || cfg["nginxDir"] != "/usr/sbin/nginx" || cfg["password"] != "keep-password" {
+		t.Fatalf("wrong menu behavior: saves=%d detections=%d lists=%d cfg=%+v", saves, detections, certLists, cfg)
+	}
+	for _, label := range []string{"2. 配置 API Key", "3. 设置 Nginx 目录", "4. 证书列表", "5. 更新证书", "6. 导出证书ZIP", "7. Nginx管理", "8. 查看运行日志", "9. 程序升级", "10. 服务管理"} {
+		if !strings.Contains(output.String(), label) {
+			t.Fatalf("missing menu item %s", label)
+		}
 	}
 }
 

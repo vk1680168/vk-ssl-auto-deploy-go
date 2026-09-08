@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,140 +32,124 @@ func (a *app) status(ctx context.Context) error {
 	return nil
 }
 
-var configFields = []struct {
-	key, label string
-}{
-	{"key", "API Key"}, {"certSaveDir", "证书保存目录"}, {"nginxDir", "Nginx路径（输入 auto 自动检测）"},
-	{"password", "管理后台口令"}, {"domains", "域名过滤（JSON数组）"}, {"callbackCommand", "回调命令（JSON数组，每项一条命令）"},
-	{"enableAPI", "开启证书接收API（true/false）"}, {"callbackIpWhitelist", "IP白名单（JSON数组）"},
+var configFields = []string{
+	"key", "certSaveDir", "nginxDir", "password", "domains", "callbackCommand", "enableAPI", "callbackIpWhitelist",
 }
 
-func validateConfig(m map[string]interface{}) error {
-	for _, f := range configFields {
-		v, exists := m[f.key]
+func validateConfigSnapshot(m map[string]interface{}) error {
+	for _, key := range configFields {
+		v, exists := m[key]
 		if !exists {
-			return usage("完整配置缺少字段: " + f.key)
+			return fmt.Errorf("后台配置不完整，缺少字段: %s", key)
 		}
-		switch f.key {
+		switch key {
 		case "domains", "callbackCommand", "callbackIpWhitelist":
 			list, ok := v.([]interface{})
 			if !ok {
-				return usage(f.key + " 必须是字符串数组")
+				return fmt.Errorf("后台配置字段 %s 必须是字符串数组", key)
 			}
 			for _, item := range list {
 				if _, ok := item.(string); !ok {
-					return usage(f.key + " 必须是字符串数组")
+					return fmt.Errorf("后台配置字段 %s 必须是字符串数组", key)
 				}
 			}
 		case "enableAPI":
 			if _, ok := v.(bool); !ok {
-				return usage("enableAPI 必须是布尔值")
+				return fmt.Errorf("后台配置字段 enableAPI 必须是布尔值")
 			}
 		default:
 			if _, ok := v.(string); !ok {
-				return usage(f.key + " 必须是字符串")
+				return fmt.Errorf("后台配置字段 %s 必须是字符串", key)
 			}
 		}
-	}
-	if strings.TrimSpace(m["certSaveDir"].(string)) == "" {
-		return usage("证书保存目录不能为空")
-	}
-	if m["password"].(string) == "" {
-		return usage("管理后台口令不能为空")
 	}
 	return nil
 }
 
 func (a *app) configCommand(ctx context.Context, args []string) error {
 	if len(args) != 1 {
-		return usage("用法: config show|edit|apply [--file 文件]")
+		return usage("用法: config show|key（config edit 同样只配置 API Key）")
 	}
-	var cfg map[string]interface{}
 	switch args[0] {
 	case "apply":
-		if a.options.file == "" {
-			return usage("config apply 需要 --file 完整配置JSON文件")
-		}
-		b, err := os.ReadFile(a.options.file)
-		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(b, &cfg); err != nil {
-			return usage("配置JSON无效: " + err.Error())
-		}
-	case "show", "edit":
+		return usage("终端仅支持配置 API Key 和 Nginx 目录，其他配置请在 Web 管理后台修改")
+	case "show":
+		var cfg map[string]interface{}
 		if err := a.api(ctx, "GET", "/admin/api/config", nil, &cfg); err != nil {
 			return err
 		}
-		if args[0] == "show" {
-			b, err := json.MarshalIndent(cfg, "", "  ")
-			if err != nil {
-				return err
-			}
-			fmt.Fprintln(a.out, string(b))
+		b, err := json.MarshalIndent(cfg, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(a.out, string(b))
+		return nil
+	case "key", "edit":
+		if !a.interactive {
+			return usage("配置 API Key 需要交互终端")
+		}
+		var cfg struct {
+			Key string `json:"key"`
+		}
+		if err := a.api(ctx, "GET", "/admin/api/config", nil, &cfg); err != nil {
+			return err
+		}
+		input, err := a.prompt(fmt.Sprintf("API Key [%s]（回车保留，输入 - 清空）: ", cfg.Key))
+		if err != nil {
+			return err
+		}
+		if input == "" {
+			a.log("INFO", "API Key 未修改")
 			return nil
 		}
-		if !a.interactive {
-			return usage("config edit 需要交互终端；脚本请使用 config apply --file")
+		if input == "-" {
+			input = ""
 		}
-		fmt.Fprintln(a.out, "基本配置 / 高级配置：回车保留当前值，单独输入 - 清空；数组使用 JSON，例如 [\"example.com\"]。")
-		for i, f := range configFields {
-			if i == 3 {
-				fmt.Fprintln(a.out, "──────────────── 高级配置 ────────────────")
-			}
-			value, _ := json.Marshal(cfg[f.key])
-			current := string(value)
-			input, err := a.prompt(fmt.Sprintf("%s [%s]: ", f.label, current))
-			if err != nil {
-				return err
-			}
-			if input == "" {
-				continue
-			}
-			switch f.key {
-			case "domains", "callbackCommand", "callbackIpWhitelist":
-				if input == "-" {
-					input = "[]"
-				}
-				var v interface{}
-				if err := json.Unmarshal([]byte(input), &v); err != nil {
-					return usage("数组JSON格式错误")
-				}
-				cfg[f.key] = v
-			case "enableAPI":
-				v, err := strconv.ParseBool(input)
-				if err != nil {
-					return usage("请输入 true 或 false")
-				}
-				cfg[f.key] = v
-			default:
-				if input == "-" {
-					input = ""
-				}
-				if f.key == "nginxDir" && input == "auto" {
-					var result struct {
-						NginxPath string `json:"nginxPath"`
-					}
-					if err := a.api(ctx, "GET", "/admin/api/detect-nginx", nil, &result); err != nil {
-						return err
-					}
-					input = result.NginxPath
-				}
-				cfg[f.key] = input
-			}
-		}
+		return a.saveConfigValue(ctx, "key", input)
 	default:
 		return usage("未知配置操作")
 	}
-	if err := validateConfig(cfg); err != nil {
+}
+
+// The backend expects a complete configuration. Read it after prompting so
+// other settings changed while the user was typing are retained.
+func (a *app) saveConfigValue(ctx context.Context, key, value string) error {
+	if key != "key" && key != "nginxDir" {
+		return usage("终端仅支持配置 API Key 和 Nginx 目录")
+	}
+	var cfg map[string]interface{}
+	if err := a.api(ctx, "GET", "/admin/api/config", nil, &cfg); err != nil {
 		return err
 	}
-	if err := a.api(ctx, "POST", "/admin/api/config", cfg, nil); err != nil {
+	if err := validateConfigSnapshot(cfg); err != nil {
 		return err
 	}
-	a.password = cfg["password"].(string)
-	a.loaded = true
-	return nil
+	cfg[key] = value
+	return a.api(ctx, "POST", "/admin/api/config", cfg, nil)
+}
+
+func (a *app) setupNginx(ctx context.Context) error {
+	if !a.interactive {
+		return usage("设置 Nginx 目录需要交互终端")
+	}
+	input, err := a.prompt("Nginx 可执行文件路径（如 /usr/sbin/nginx，回车自动检测）: ")
+	if err != nil {
+		return err
+	}
+	if input == "" || strings.EqualFold(input, "auto") {
+		var result struct {
+			NginxPath string `json:"nginxPath"`
+		}
+		if err := a.api(ctx, "GET", "/admin/api/detect-nginx", nil, &result); err != nil {
+			return fmt.Errorf("自动检测失败，请重新设置并手动输入 Nginx 路径: %w", err)
+		}
+		input = strings.TrimSpace(result.NginxPath)
+		if input == "" {
+			return fmt.Errorf("未检测到 Nginx 路径，请重新设置并手动输入")
+		}
+		a.log("INFO", "检测到 Nginx 路径: %s", input)
+	}
+	return a.saveConfigValue(ctx, "nginxDir", input)
 }
 
 func (a *app) certCommand(ctx context.Context, args []string) error {
@@ -218,9 +201,14 @@ type scanResult struct {
 
 func (a *app) nginxCommand(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usage("用法: nginx detect|test|deploy|records|restore|delete")
+		return usage("用法: nginx setup|detect|test|deploy|records|restore|delete")
 	}
 	switch args[0] {
+	case "setup":
+		if len(args) != 1 {
+			return usage("用法: nginx setup")
+		}
+		return a.setupNginx(ctx)
 	case "detect", "test":
 		if len(args) != 1 {
 			return usage("detect/test 不接受位置参数")
@@ -363,7 +351,7 @@ func (a *app) menu(ctx context.Context) error {
 		return usage("数字菜单需要交互终端；请指定子命令")
 	}
 	for ctx.Err() == nil {
-		fmt.Fprintln(a.out, "\n════════════════ VK SSL 终端管理 ════════════════\n1. 运行状态          2. 配置管理\n3. 证书列表          4. 更新证书\n5. 导出证书ZIP       6. Nginx管理\n7. 查看运行日志      8. 程序升级\n9. 服务管理          0. 退出")
+		fmt.Fprintln(a.out, "\n════════════════ VK SSL 终端管理 ════════════════\n1. 运行状态          2. 配置 API Key\n3. 设置 Nginx 目录   4. 证书列表\n5. 更新证书          6. 导出证书ZIP\n7. Nginx管理         8. 查看运行日志\n9. 程序升级         10. 服务管理\n0. 退出")
 		choice, err := a.prompt("请选择: ")
 		if err != nil {
 			return err
@@ -375,12 +363,14 @@ func (a *app) menu(ctx context.Context) error {
 		case "1":
 			cmd = []string{"status"}
 		case "2":
-			cmd = []string{"config", "edit"}
+			cmd = []string{"config", "key"}
 		case "3":
-			cmd = []string{"cert", "list"}
+			cmd = []string{"nginx", "setup"}
 		case "4":
-			cmd = []string{"cert", "update"}
+			cmd = []string{"cert", "list"}
 		case "5":
+			cmd = []string{"cert", "update"}
+		case "6":
 			name, e := a.prompt("证书名（可从证书列表获取）: ")
 			if e != nil {
 				return e
@@ -391,7 +381,7 @@ func (a *app) menu(ctx context.Context) error {
 			}
 			a.options.out = out
 			cmd = []string{"cert", "export", name}
-		case "6":
+		case "7":
 			fmt.Fprintln(a.out, "1. 自动检测  2. 测试  3. 部署证书  4. 部署记录  5. 还原记录  6. 删除记录  0. 返回")
 			v, e := a.prompt("请选择: ")
 			if e != nil {
@@ -413,11 +403,11 @@ func (a *app) menu(ctx context.Context) error {
 				}
 				cmd = append(cmd, v)
 			}
-		case "7":
-			cmd = []string{"logs"}
 		case "8":
-			cmd = []string{"upgrade"}
+			cmd = []string{"logs"}
 		case "9":
+			cmd = []string{"upgrade"}
+		case "10":
 			fmt.Fprintln(a.out, "1. 状态  2. 启动  3. 停止  4. 重启  0. 返回")
 			v, e := a.prompt("请选择: ")
 			if e != nil {
