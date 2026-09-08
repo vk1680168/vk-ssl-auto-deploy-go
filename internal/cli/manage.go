@@ -472,38 +472,63 @@ func (a *app) nginxCommand(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		a.log("INFO", "已选择证书: %s", name)
 		return a.deployNginx(ctx, name)
 	default:
 		return usage("未知 Nginx 操作")
 	}
 }
 
+func (a *app) printDeploymentSite(label string, site service.NginxServerBlock) {
+	fmt.Fprintf(a.out, "  %s %s\n", label, strings.Join(site.ServerNames, ", "))
+	fmt.Fprintf(a.out, "      配置：%s:%d\n", site.ConfigFile, site.StartLine)
+	if !site.Writable {
+		fmt.Fprintln(a.out, "      权限：不可写，无法部署")
+	}
+}
+
+func (a *app) printDeploymentScan(scan scanResult) {
+	fmt.Fprintf(a.out, "扫描结果：完全匹配 %d 个 / 部分匹配 %d 个 / 不匹配 %d 个\n", len(scan.Matched), len(scan.Partial), len(scan.Unmatched))
+	if len(scan.Matched) > 0 {
+		fmt.Fprintf(a.out, "\n完全匹配（%d 个，默认部署）\n", len(scan.Matched))
+		for i, site := range scan.Matched {
+			a.printDeploymentSite(fmt.Sprintf("[%d]", i+1), site)
+		}
+	}
+	if len(scan.Partial) > 0 {
+		fmt.Fprintf(a.out, "\n部分匹配（%d 个，需手动选择）\n", len(scan.Partial))
+		for i, site := range scan.Partial {
+			a.printDeploymentSite(fmt.Sprintf("[%d]", len(scan.Matched)+i+1), site)
+			if len(site.UnmatchedServerNames) > 0 {
+				fmt.Fprintf(a.out, "      证书未覆盖：%s\n", strings.Join(site.UnmatchedServerNames, ", "))
+			}
+		}
+	}
+	if len(scan.Unmatched) > 0 {
+		fmt.Fprintf(a.out, "\n不匹配（%d 个，不可选择）\n", len(scan.Unmatched))
+		for _, site := range scan.Unmatched {
+			fmt.Fprintf(a.out, "  - %s\n", strings.Join(site.ServerNames, ", "))
+		}
+	}
+	fmt.Fprintln(a.out)
+}
+
 func (a *app) deployNginx(ctx context.Context, name string) error {
 	if !a.interactive && !a.options.allMatched {
 		return usage("非交互部署需要 --all-matched 明确选择站点")
 	}
+	fmt.Fprintf(a.out, "\n部署证书到 Nginx\n证书：%s\n", name)
 	var scan scanResult
 	if err := a.api(ctx, "POST", "/admin/api/nginx/scan-servers", map[string]string{"fileName": name}, &scan); err != nil {
 		return err
 	}
 	selected := append([]service.NginxServerBlock{}, scan.Matched...)
 	all := append(append([]service.NginxServerBlock{}, scan.Matched...), scan.Partial...)
-	for i, s := range all {
-		kind := "完全匹配（默认选中）"
-		if i >= len(scan.Matched) {
-			kind = "部分匹配（默认未选中）"
-		}
-		fmt.Fprintf(a.out, "%d. %s [%s] %s:%d 可写=%v\n", i+1, strings.Join(s.ServerNames, ","), kind, s.ConfigFile, s.StartLine, s.Writable)
-	}
-	for _, s := range scan.Unmatched {
-		fmt.Fprintf(a.out, "   %s [不匹配，不可选择]\n", strings.Join(s.ServerNames, ","))
-	}
+	a.printDeploymentScan(scan)
 	if len(all) == 0 {
 		return fmt.Errorf("没有匹配的可部署站点")
 	}
 	if !a.options.allMatched {
-		fmt.Fprintln(a.out, "部署范围：\n1. 只部署完全匹配的站点（默认）\n2. 部署完全匹配+部分匹配的站点\n3. 自定义输入站点编号")
+		fmt.Fprintf(a.out, "部署范围\n  1. 仅完全匹配（%d 个，默认，直接回车）\n  2. 完全匹配 + 部分匹配（%d 个）\n  3. 按上方 [编号] 自定义选择\n\n", len(scan.Matched), len(all))
 		choice, err := a.prompt("请选择部署范围 [1]: ")
 		if err != nil {
 			return err
@@ -513,7 +538,7 @@ func (a *app) deployNginx(ctx context.Context, name string) error {
 		case "2":
 			selected = all
 		case "3":
-			input, err := a.prompt("请输入站点编号（逗号分隔，例如 1,3）: ")
+			input, err := a.prompt("请输入站点编号（只填数字，多个用逗号分隔，例如 1,3）: ")
 			if err != nil {
 				return err
 			}
@@ -537,13 +562,14 @@ func (a *app) deployNginx(ctx context.Context, name string) error {
 		return fmt.Errorf("没有选中可部署站点；如需部署部分匹配站点，请选择范围 2 或 3")
 	}
 	baota := scan.BaotaDetected && scan.BaotaMappingSafe
-	fmt.Fprintln(a.out, "已选站点：")
+	fmt.Fprintf(a.out, "\n已选站点（%d 个）\n", len(selected))
 	for _, s := range selected {
-		fmt.Fprintf(a.out, "  %s (%s:%d)\n", strings.Join(s.ServerNames, ","), s.ConfigFile, s.StartLine)
+		a.printDeploymentSite("-", s)
 		if s.BaotaSiteName == "" {
 			baota = false
 		}
 	}
+	fmt.Fprintln(a.out)
 	if scan.BaotaMappingMessage != "" {
 		a.log("WARNING", "%s", scan.BaotaMappingMessage)
 	}
