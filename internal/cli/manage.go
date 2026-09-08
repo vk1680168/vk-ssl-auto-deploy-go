@@ -117,15 +117,23 @@ func (a *app) saveConfigValue(ctx context.Context, key, value string) error {
 	if key != "key" && key != "nginxDir" {
 		return usage("终端仅支持配置 API Key 和 Nginx 目录")
 	}
-	var cfg map[string]interface{}
-	if err := a.api(ctx, "GET", "/admin/api/config", nil, &cfg); err != nil {
-		return err
-	}
-	if err := validateConfigSnapshot(cfg); err != nil {
+	cfg, err := a.configSnapshot(ctx)
+	if err != nil {
 		return err
 	}
 	cfg[key] = value
 	return a.api(ctx, "POST", "/admin/api/config", cfg, nil)
+}
+
+func (a *app) configSnapshot(ctx context.Context) (map[string]interface{}, error) {
+	var cfg map[string]interface{}
+	if err := a.api(ctx, "GET", "/admin/api/config", nil, &cfg); err != nil {
+		return nil, err
+	}
+	if err := validateConfigSnapshot(cfg); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 func (a *app) setupNginx(ctx context.Context) error {
@@ -137,19 +145,65 @@ func (a *app) setupNginx(ctx context.Context) error {
 		return err
 	}
 	if input == "" || strings.EqualFold(input, "auto") {
-		var result struct {
-			NginxPath string `json:"nginxPath"`
+		input, err = a.detectNginxPath(ctx)
+		if err != nil {
+			return err
 		}
-		if err := a.api(ctx, "GET", "/admin/api/detect-nginx", nil, &result); err != nil {
-			return fmt.Errorf("自动检测失败，请重新设置并手动输入 Nginx 路径: %w", err)
-		}
-		input = strings.TrimSpace(result.NginxPath)
-		if input == "" {
-			return fmt.Errorf("未检测到 Nginx 路径，请重新设置并手动输入")
-		}
-		a.log("INFO", "检测到 Nginx 路径: %s", input)
 	}
 	return a.saveConfigValue(ctx, "nginxDir", input)
+}
+
+func (a *app) detectNginxPath(ctx context.Context) (string, error) {
+	var result struct {
+		NginxPath string `json:"nginxPath"`
+	}
+	if err := a.api(ctx, "GET", "/admin/api/detect-nginx", nil, &result); err != nil {
+		return "", fmt.Errorf("自动检测失败，请重新设置并手动输入 Nginx 路径: %w", err)
+	}
+	path := strings.TrimSpace(result.NginxPath)
+	if path == "" {
+		return "", fmt.Errorf("未检测到 Nginx 路径，请重新设置并手动输入")
+	}
+	a.log("INFO", "检测到 Nginx 路径: %s", path)
+	return path, nil
+}
+
+// Installation must not prompt or overwrite an existing custom Nginx path.
+func (a *app) autoSetupNginx(ctx context.Context) error {
+	cfg, err := a.configSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if path := strings.TrimSpace(cfg["nginxDir"].(string)); path != "" {
+		a.log("INFO", "已配置 Nginx 路径，保留现有设置: %s", path)
+		return nil
+	}
+	path, err := a.detectNginxPath(ctx)
+	if err != nil {
+		return err
+	}
+	var result service.NginxResult
+	if err := a.api(ctx, "POST", "/admin/api/test-nginx", map[string]string{"nginxPath": path}, &result); err != nil {
+		return fmt.Errorf("Nginx 配置测试失败，未保存路径: %w", err)
+	}
+	if !result.Success || result.Code != service.NginxCodeSuccess {
+		return fmt.Errorf("Nginx 配置测试未通过，未保存路径")
+	}
+	// Testing can take time. Read the latest settings before saving.
+	cfg, err = a.configSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if current := strings.TrimSpace(cfg["nginxDir"].(string)); current != "" {
+		a.log("INFO", "Nginx 路径已由其他操作设置，保留现有设置: %s", current)
+		return nil
+	}
+	cfg["nginxDir"] = path
+	if err := a.api(ctx, "POST", "/admin/api/config", cfg, nil); err != nil {
+		return err
+	}
+	a.log("SUCCESS", "Nginx 配置测试通过，已自动设置路径: %s", path)
+	return nil
 }
 
 func (a *app) certCommand(ctx context.Context, args []string) error {
@@ -253,7 +307,10 @@ func (a *app) nginxCommand(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "setup":
 		if len(args) != 1 {
-			return usage("用法: nginx setup")
+			return usage("用法: nginx setup [--auto]")
+		}
+		if a.options.auto {
+			return a.autoSetupNginx(ctx)
 		}
 		return a.setupNginx(ctx)
 	case "detect", "test":
@@ -426,7 +483,7 @@ func (a *app) menu(ctx context.Context) error {
 		return usage("数字菜单需要交互终端；请指定子命令")
 	}
 	for ctx.Err() == nil {
-		fmt.Fprintln(a.out, "\n════════════════ VK SSL 终端管理 ════════════════\n1. 运行状态          2. 配置 API Key\n3. 设置 Nginx 目录   4. 获取最新证书\n5. 本机证书列表      6. 部署证书到 Nginx\n7. Nginx管理         8. 查看运行日志\n9. 程序升级         10. 服务管理\n0. 退出")
+		fmt.Fprintln(a.out, "\n════════════════ VK SSL 终端管理 ════════════════\n1. 运行状态          2. 配置 API Key\n3. 获取最新证书      4. 本机证书列表\n5. 部署证书到 Nginx  6. Nginx管理\n7. 查看运行日志      8. 程序升级\n9. 服务管理          0. 退出")
 		choice, err := a.prompt("请选择: ")
 		if err != nil {
 			return err
@@ -440,20 +497,18 @@ func (a *app) menu(ctx context.Context) error {
 		case "2":
 			cmd = []string{"config", "key"}
 		case "3":
-			cmd = []string{"nginx", "setup"}
-		case "4":
 			cmd = []string{"cert", "update"}
-		case "5":
+		case "4":
 			cmd = []string{"cert", "list"}
-		case "6":
+		case "5":
 			cmd = []string{"nginx", "deploy"}
-		case "7":
-			fmt.Fprintln(a.out, "1. 自动检测  2. 测试  3. 部署证书  4. 部署记录  5. 还原记录  6. 删除记录  0. 返回")
+		case "6":
+			fmt.Fprintln(a.out, "1. 设置 Nginx 目录  2. 测试  3. 部署证书  4. 部署记录  5. 还原记录  6. 删除记录  0. 返回")
 			v, e := a.prompt("请选择: ")
 			if e != nil {
 				return e
 			}
-			op := map[string]string{"1": "detect", "2": "test", "3": "deploy", "4": "records", "5": "restore", "6": "delete"}[v]
+			op := map[string]string{"1": "setup", "2": "test", "3": "deploy", "4": "records", "5": "restore", "6": "delete"}[v]
 			if op == "" {
 				continue
 			}
@@ -465,11 +520,11 @@ func (a *app) menu(ctx context.Context) error {
 				}
 				cmd = append(cmd, v)
 			}
-		case "8":
+		case "7":
 			cmd = []string{"logs"}
-		case "9":
+		case "8":
 			cmd = []string{"upgrade"}
-		case "10":
+		case "9":
 			fmt.Fprintln(a.out, "1. 状态  2. 启动  3. 停止  4. 重启  0. 返回")
 			v, e := a.prompt("请选择: ")
 			if e != nil {

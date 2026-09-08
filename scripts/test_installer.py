@@ -44,7 +44,15 @@ class InstallerTest(unittest.TestCase):
         self.version = "9.9.9"
         self.requests = []
         self.binary = (b'#!/bin/bash\nif [ "$1" = "-version" ]; then echo "vk-ssl-auto-deploy-go 9.9.9 (built at test)"; exit 0; fi\n'
-                       b'[ "${VK_TEST_HEALTH_FAIL:-0}" != 1 ]\nexit $?\n' + b"# padding\n" * 40000)
+                       b'case " $* " in\n'
+                       b'  *" nginx setup --auto "*)\n'
+                       b'    printf "%s\\n" "$@" > "$VK_TEST_ROOT/nginx-setup.args"\n'
+                       b'    [ -f "$VK_TEST_ROOT/health-checked" ] || exit 10\n'
+                       b'    if IFS= read -r input; then exit 11; fi\n'
+                       b'    [ "${VK_TEST_NGINX_FAIL:-0}" != 1 ]; exit $? ;;\n'
+                       b'esac\n'
+                       b'[ "${VK_TEST_HEALTH_FAIL:-0}" != 1 ] || exit 1\n'
+                       b'touch "$VK_TEST_ROOT/health-checked"\nexit 0\n' + b"# padding\n" * 40000)
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -133,8 +141,10 @@ esac
         assert self.root.name.startswith("vk-ssl-installer-test-")
         self.tmp.cleanup()
 
-    def run_installer(self, update=False):
-        result = subprocess.run([BASH, posix(REPO / ("update.sh" if update else "install.sh"))],
+    def run_installer(self, update=False, piped=False):
+        script = REPO / ("update.sh" if update else "install.sh")
+        command = [BASH] if piped else [BASH, posix(script)]
+        result = subprocess.run(command, input=script.read_bytes() if piped else None,
                                 env=self.env, capture_output=True, timeout=30)
         result.text = (result.stdout + result.stderr).decode("utf-8", errors="replace")
         return result
@@ -172,6 +182,30 @@ esac
         self.assertIn("100%", result.text)
         self.assertEqual(self.state()["totalBytes"], 0)
 
+    def test_piped_install_sets_up_nginx_after_health_with_custom_paths(self):
+        config_path = posix(self.root / "config with spaces.json")
+        health_addr = "http://127.0.0.1:19001"
+        self.env["VK_SSL_CONFIG_PATH"] = config_path
+        self.env["VK_SSL_HEALTH_ADDR"] = health_addr
+        result = self.run_installer(piped=True)
+        self.assertEqual(result.returncode, 0, result.text)
+        self.assertEqual(self.state()["phase"], "done")
+        self.assertNotIn("Nginx 自动配置未完成", result.text)
+        self.assertEqual((self.root / "nginx-setup.args").read_text().splitlines(),
+                         ["cli", "--config", config_path, "--addr", health_addr,
+                          "--timeout", "2m", "nginx", "setup", "--auto"])
+
+    def test_nginx_setup_failure_does_not_roll_back_successful_install(self):
+        old = self.old_install()
+        self.env["VK_TEST_NGINX_FAIL"] = "1"
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.text)
+        self.assertEqual(self.state()["phase"], "done")
+        self.assertIn("Nginx 自动配置未完成", result.text)
+        self.assertEqual(old.read_bytes(), self.binary)
+        self.assertTrue((self.root / "active").exists())
+        self.assertNotIn("stop", (self.root / "systemctl.log").read_text())
+
     def test_upgrade_keeps_unit_and_downloads_before_restart(self):
         self.old_install()
         result = self.run_installer(update=True)
@@ -191,6 +225,7 @@ esac
                 self.assertEqual(old.read_bytes(), self.old_binary)
                 self.assertEqual(self.state()["phase"], "error")
                 self.assertFalse(list(old.parent.glob(".vk-ssl-download.*")))
+                self.assertFalse((self.root / "nginx-setup.args").exists())
                 if mode != "wrong-version":
                     self.assertNotIn("100%", result.text)
 
@@ -202,6 +237,7 @@ esac
         self.assertEqual(old.read_bytes(), self.old_binary)
         self.assertIn("已恢复旧程序", self.state()["message"])
         self.assertFalse((self.root / "vk-ssl").exists())
+        self.assertFalse((self.root / "nginx-setup.args").exists())
 
     def test_lock_busy_does_not_touch_state(self):
         self.old_install("2.6.0")

@@ -31,6 +31,7 @@ func usage(message string) error   { return usageError{message} }
 type options struct {
 	addr, config, filter, baota          string
 	yes, allMatched, follow, check, help bool
+	auto                                 bool
 	expectedVersion                      string
 	timeout                              time.Duration
 	supplied                             map[string]bool
@@ -65,6 +66,7 @@ func parseOptions(args []string) (options, []string, error) {
 	f.StringVar(&o.baota, "baota", "auto", "auto|on|off")
 	f.BoolVar(&o.yes, "yes", false, "确认操作")
 	f.BoolVar(&o.allMatched, "all-matched", false, "选择全部完全匹配站点")
+	f.BoolVar(&o.auto, "auto", false, "自动检测并测试 Nginx，未配置时保存路径")
 	f.BoolVar(&o.follow, "follow", false, "持续查看")
 	f.BoolVar(&o.check, "check", false, "仅检查更新")
 	f.BoolVar(&o.help, "help", false, "帮助")
@@ -353,6 +355,7 @@ func (a *app) help() {
   config show                    查看配置（明文）
   config key                     只配置 API Key（config edit 同义）
   nginx setup                    设置 Nginx 目录（回车自动检测）
+  nginx setup --auto             自动检测并测试 Nginx，未配置时保存路径
   cert list [--filter 域名]       本机证书列表（含序号）
   cert update                    获取最新证书并等待结果
   nginx detect | test            检测/测试 Nginx
@@ -380,6 +383,8 @@ func validateOptions(o options, commands []string) error {
 		extra = []string{"expect-version"}
 	case command == "cert list":
 		extra = []string{"filter"}
+	case command == "nginx setup":
+		extra = []string{"auto"}
 	case command == "nginx deploy", strings.HasPrefix(command, "nginx deploy "):
 		extra = []string{"all-matched", "baota", "yes"}
 	case strings.HasPrefix(command, "nginx restore "), strings.HasPrefix(command, "nginx delete "):

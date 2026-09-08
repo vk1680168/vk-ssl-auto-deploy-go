@@ -256,7 +256,7 @@ func TestNginxSetupOnlyChangesNginxPath(t *testing.T) {
 	}
 }
 
-func TestSimplifiedMenuEditsKeyThenDetectsNginxAtOptionThree(t *testing.T) {
+func TestSimplifiedMenuEditsKeyAndSetsNginxInSubmenu(t *testing.T) {
 	var cfg map[string]interface{}
 	json.Unmarshal([]byte(terminalConfigFixture), &cfg)
 	saves, detections, certLists, certUpdates := 0, 0, 0, 0
@@ -290,14 +290,14 @@ func TestSimplifiedMenuEditsKeyThenDetectsNginxAtOptionThree(t *testing.T) {
 		}
 	})
 	a.interactive = true
-	a.in = bufio.NewReader(strings.NewReader("2\nnew-key\n3\n\n4\n5\n0\n"))
+	a.in = bufio.NewReader(strings.NewReader("2\nnew-key\n6\n1\n\n3\n4\n0\n"))
 	if err := a.menu(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if saves != 2 || detections != 1 || certLists != 1 || certUpdates != 1 || cfg["key"] != "new-key" || cfg["nginxDir"] != "/usr/sbin/nginx" || cfg["password"] != "keep-password" {
 		t.Fatalf("wrong menu behavior: saves=%d detections=%d lists=%d updates=%d cfg=%+v", saves, detections, certLists, certUpdates, cfg)
 	}
-	for _, label := range []string{"2. 配置 API Key", "3. 设置 Nginx 目录", "4. 获取最新证书", "5. 本机证书列表", "6. 部署证书到 Nginx", "7. Nginx管理", "8. 查看运行日志", "9. 程序升级", "10. 服务管理"} {
+	for _, label := range []string{"2. 配置 API Key", "3. 获取最新证书", "4. 本机证书列表", "5. 部署证书到 Nginx", "6. Nginx管理", "7. 查看运行日志", "8. 程序升级", "9. 服务管理", "1. 设置 Nginx 目录"} {
 		if !strings.Contains(output.String(), label) {
 			t.Fatalf("missing menu item %s", label)
 		}

@@ -269,6 +269,10 @@ mv -f "$WRAPPER" "$COMMAND_PATH"
 write_state done 100 "$DOWNLOADED" "$TOTAL_BYTES" "更新完成，服务已启动成功"
 SUCCESS=true
 info "服务启动成功！"
+info "正在自动检测并测试 Nginx，已有配置将保留..."
+if ! "$BIN_PATH" cli --config "$CONFIG_PATH" --addr "$HEALTH_ADDR" --timeout 2m nginx setup --auto </dev/null; then
+  warn "Nginx 自动配置未完成，不影响安装成功。可进入 vk-ssl → Nginx管理 → 设置 Nginx 目录手动设置。"
+fi
 printf '\n========================================\n' >&2
 if [ "$IS_UPGRADE" = true ]; then info "升级完成！"; else info "安装完成！"; fi
 printf '========================================\n\n' >&2
