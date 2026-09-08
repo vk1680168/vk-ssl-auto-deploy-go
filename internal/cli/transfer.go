@@ -207,7 +207,7 @@ func (a *app) upgrade(ctx context.Context) error {
 	if runtime.GOOS != "linux" {
 		return fmt.Errorf("%s 环境暂不支持自动更新", runtime.GOOS)
 	}
-	if err := a.confirm("升级到 "+check.LatestVersion+"，完成下载后将重启后台服务", false); err != nil {
+	if err := a.confirm("升级到 "+check.LatestVersion+"，完成下载后将重启后台服务", true); err != nil {
 		return err
 	}
 	var started struct {

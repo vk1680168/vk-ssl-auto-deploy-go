@@ -503,7 +503,8 @@ func (a *app) menu(ctx context.Context) error {
 		return usage("数字菜单需要交互终端；请指定子命令")
 	}
 	for ctx.Err() == nil {
-		fmt.Fprintln(a.out, "\n════════════════ VK SSL 终端管理 ════════════════\n1. 运行状态          2. 配置 API Key\n3. 获取最新证书      4. 本机证书列表\n5. 部署证书到 Nginx  6. Nginx管理\n7. 查看运行日志      8. 程序升级\n9. 服务管理          0. 退出")
+		fmt.Fprintf(a.out, "\n════════════════ VK SSL 终端管理 v%s ════════════════\n", strings.TrimPrefix(a.version, "v"))
+		fmt.Fprintln(a.out, "1. 运行状态          2. 配置 API Key\n3. 获取最新证书      4. 本机证书列表\n5. 部署证书到 Nginx  6. Nginx管理\n7. 查看运行日志      8. 程序升级\n9. 服务管理          0. 退出")
 		choice, err := a.prompt("请选择: ")
 		if err != nil {
 			return err
