@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	DefaultPackageJSONURL    = "https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/package.json"
-	DefaultUpdateCommand     = "curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/update.sh | bash"
+	DefaultPackageJSONURL    = "https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/package.json"
+	DefaultUpdateCommand     = "curl -fsSL https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/update.sh | bash"
 	MinimumAutoUpdateVersion = "3.0.0"
 )
 
@@ -227,9 +227,9 @@ trap cleanup EXIT
 state starting "更新任务已启动"
 exec >> /tmp/vk-ssl-auto-deploy-update.log 2>&1
 if command -v curl >/dev/null; then
-  curl -fsSL --connect-timeout 15 --max-time 60 https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/update.sh -o "${0%/*}/update.sh"
+  curl -fsSL --connect-timeout 15 --max-time 60 https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/update.sh -o "${0%/*}/update.sh"
 else
-  wget -q --timeout=60 -O "${0%/*}/update.sh" https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/update.sh
+  wget -q --timeout=60 -O "${0%/*}/update.sh" https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/update.sh
 fi
 bash "${0%/*}/update.sh"
 `

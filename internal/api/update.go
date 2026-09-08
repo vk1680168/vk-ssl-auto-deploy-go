@@ -143,7 +143,7 @@ func (s *Server) ExecuteSystemUpdate(c *gin.Context) {
 		"data": gin.H{
 			"taskId":        id,
 			"targetVersion": check.LatestVersion,
-			"command":       "curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/update.sh | bash",
+			"command":       service.DefaultUpdateCommand,
 		},
 	})
 }

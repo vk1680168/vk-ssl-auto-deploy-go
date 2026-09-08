@@ -21,8 +21,10 @@ SSL 证书自动部署工具 - Go 语言版本
 ### Linux 一键安装（推荐）
 
 ```bash
-curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh | bash
+curl -fsSL https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh | bash
 ```
+
+安装和更新的脚本、版本信息及可执行文件默认通过 `gitee.vk168.top` 代理下载入口获取。
 
 脚本会自动完成以下操作：
 
@@ -80,14 +82,14 @@ rm -f /usr/local/bin/vk-ssl
 标准安装直接重新安装 3.0.0 或以上版本：
 
 ```bash
-curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh | bash
+curl -fsSL https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh | bash
 ```
 
 如果原服务使用自定义端口、工作目录或 `-config` 参数，应在重新安装前恢复已备份的服务文件，并给安装脚本传入对应的健康检查地址和**绝对配置路径**。例如：
 
 ```bash
 cp -a "$backup_dir/service" /etc/systemd/system/vk-ssl-auto-deploy.service
-curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh |
+curl -fsSL https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh |
   VK_SSL_HEALTH_ADDR=http://127.0.0.1:18001 VK_SSL_CONFIG_PATH=/custom/config.json bash
 ```
 
@@ -97,7 +99,7 @@ curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh |
 
 如果不想使用一键脚本，也可以手动安装：
 
-1. 从 [Releases](https://gitee.com/vk168/vk-ssl-auto-deploy-go/releases) 页面下载对应平台的可执行文件：
+1. 从 [Releases](https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/releases) 页面下载对应平台的可执行文件：
 
    - `vk-ssl-auto-deploy-linux-amd64` - Linux x86_64
    - `vk-ssl-auto-deploy-linux-arm64` - Linux ARM64
