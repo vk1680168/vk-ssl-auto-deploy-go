@@ -24,7 +24,7 @@ func TestReadDefaultsAndDoesNotCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.GetPort() != 6001 || c.GetPassword() != "admin@123456" {
+	if c.GetPort() != 16869 || c.GetPassword() != "admin@123456" {
 		t.Fatalf("%+v", c.Snapshot())
 	}
 }

@@ -37,13 +37,13 @@ type Config struct {
 }
 
 func Defaults() Values {
-	return Values{CertSaveDir: "/vk-cert", Password: "admin@123456", Port: 6001,
+	return Values{CertSaveDir: "/vk-cert", Password: "admin@123456", Port: 16869,
 		Domains: []string{}, CallbackCommand: []string{}, CallbackIPWhitelist: []string{}}
 }
 
 func (v *Values) normalize() error {
 	if v.Port == 0 {
-		v.Port = 6001
+		v.Port = 16869
 	}
 	if v.Port < 1 || v.Port > 65535 {
 		return fmt.Errorf("端口必须在 1–65535 之间")
@@ -97,7 +97,7 @@ func Load(path string) (*Config, error) {
 func (c *Config) snapshot() Values {
 	p := c.Port
 	if p == 0 {
-		p = 6001
+		p = 16869
 	}
 	return Values{Key: c.Key, CertSaveDir: c.CertSaveDir, NginxDir: c.NginxDir,
 		Domains: append([]string{}, c.Domains...), CallbackCommand: append([]string{}, c.CallbackCommand...),

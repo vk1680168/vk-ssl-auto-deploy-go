@@ -28,7 +28,7 @@ curl -fsSL https://gitee.com/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh |
 - 检测 CPU 架构（amd64 / arm64）
 - 下载对应版本的可执行文件到 `/vk-ssl` 目录
 - 配置 systemd 服务并设置开机自启
-- 启动服务（默认端口 6001）
+- 启动服务（默认端口 16869）
 - 安装全局 `vk-ssl` 命令，可从任意目录打开中文数字菜单
 
 如果检测到已有安装，会自动执行**升级流程**：先下载并验证新程序，再备份替换；升级失败会尝试恢复原程序及运行状态。配置、证书、部署备份和现有 systemd 配置保留，原本停止的服务在升级后仍保持停止。端口被其他程序占用时会报错，不会结束其他进程。
@@ -85,7 +85,7 @@ vk-ssl  # 选择「7 系统维护」→「3 卸载」
 
 ```bash
 ./vk-ssl-auto-deploy menu -config /vk-ssl/config.json
-./vk-ssl-auto-deploy menu -config /vk-ssl/config.json -host 127.0.0.1 -port 6001
+./vk-ssl-auto-deploy menu -config /vk-ssl/config.json -host 127.0.0.1 -port 16869
 ```
 
 `-host` 仅接受本机 IP；`-port` 在菜单模式下只覆盖连接端口，使用它时不能通过菜单修改服务端口。非 Linux 平台继续使用 Web 后台。菜单需要交互终端，不接受管道输入。
@@ -107,19 +107,19 @@ vk-ssl  # 选择「7 系统维护」→「3 卸载」
 
 ```bash
 chmod +x vk-ssl-auto-deploy-linux-amd64
-./vk-ssl-auto-deploy-linux-amd64 -port 6001
+./vk-ssl-auto-deploy-linux-amd64 -port 16869
 ```
 
 ## 管理后台使用说明
 
 ### 访问管理后台
 
-打开浏览器访问：`http://服务器IP:6001/admin`
+打开浏览器访问：`http://服务器IP:16869/admin`
 
 首次访问，系统会弹出身份验证窗口要求输入访问口令。
 
 - **初始口令**：`admin@123456`
-- 必须开放服务器的 6001 端口，否则无法进入证书管理后台
+- 必须开放服务器的 16869 端口，否则无法进入证书管理后台
 
 ### 操作面板
 
@@ -258,7 +258,7 @@ Nginx 路径支持两个辅助操作：
   "domains": [],
   "callbackCommand": [],
   "password": "admin@123456",
-  "port": 6001,
+  "port": 16869,
   "enableAPI": false,
   "callbackIpWhitelist": []
 }
@@ -272,14 +272,14 @@ Nginx 路径支持两个辅助操作：
 | `domains`             | 指定需要拉取的域名列表（留空则处理所有）             |
 | `callbackCommand`     | 证书更新后执行的命令                                 |
 | `password`            | 管理后台访问口令                                     |
-| `port`                | 服务端口，旧配置缺省为 `6001`；显式 `-port` 参数优先 |
+| `port`                | 服务端口，旧配置缺省为 `16869`；显式 `-port` 参数优先 |
 | `enableAPI`           | 是否开启证书接收 API（`true`/`false`，默认 `false`） |
 | `callbackIpWhitelist` | IP 白名单，仅在 `enableAPI` 为 `true` 时生效         |
 
 ## 命令行参数
 
 ```
--port    服务端口（默认：config.json 中的 port，未配置时 6001）
+-port    服务端口（默认：config.json 中的 port，未配置时 16869）
 -host    监听地址（默认：0.0.0.0）
 -config  配置文件路径（默认：可执行文件同目录下的 config.json）
 -version 显示版本信息
