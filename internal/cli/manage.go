@@ -35,11 +35,10 @@ func (a *app) status(ctx context.Context) error {
 
 var configFields = []struct {
 	key, label string
-	secret     bool
 }{
-	{"key", "API Key", true}, {"certSaveDir", "证书保存目录", false}, {"nginxDir", "Nginx路径（输入 auto 自动检测）", false},
-	{"password", "管理后台口令", true}, {"domains", "域名过滤（JSON数组）", false}, {"callbackCommand", "回调命令（JSON数组，每项一条命令）", false},
-	{"enableAPI", "开启证书接收API（true/false）", false}, {"callbackIpWhitelist", "IP白名单（JSON数组）", false},
+	{"key", "API Key"}, {"certSaveDir", "证书保存目录"}, {"nginxDir", "Nginx路径（输入 auto 自动检测）"},
+	{"password", "管理后台口令"}, {"domains", "域名过滤（JSON数组）"}, {"callbackCommand", "回调命令（JSON数组，每项一条命令）"},
+	{"enableAPI", "开启证书接收API（true/false）"}, {"callbackIpWhitelist", "IP白名单（JSON数组）"},
 }
 
 func validateConfig(m map[string]interface{}) error {
@@ -100,11 +99,6 @@ func (a *app) configCommand(ctx context.Context, args []string) error {
 			return err
 		}
 		if args[0] == "show" {
-			for _, f := range configFields {
-				if f.secret && cfg[f.key] != "" {
-					cfg[f.key] = "********"
-				}
-			}
 			b, err := json.MarshalIndent(cfg, "", "  ")
 			if err != nil {
 				return err
@@ -122,10 +116,7 @@ func (a *app) configCommand(ctx context.Context, args []string) error {
 			}
 			value, _ := json.Marshal(cfg[f.key])
 			current := string(value)
-			if f.secret {
-				current = "********"
-			}
-			input, err := a.prompt(fmt.Sprintf("%s [%s]: ", f.label, current), f.secret)
+			input, err := a.prompt(fmt.Sprintf("%s [%s]: ", f.label, current))
 			if err != nil {
 				return err
 			}
@@ -309,7 +300,7 @@ func (a *app) deployNginx(ctx context.Context, name string) error {
 		fmt.Fprintf(a.out, "   %s [不匹配，不可选择]\n", strings.Join(s.ServerNames, ","))
 	}
 	if !a.options.allMatched {
-		input, err := a.prompt("选择站点编号（逗号分隔，回车采用默认）: ", false)
+		input, err := a.prompt("选择站点编号（逗号分隔，回车采用默认）: ")
 		if err != nil {
 			return err
 		}
@@ -341,7 +332,7 @@ func (a *app) deployNginx(ctx context.Context, name string) error {
 		baota = false
 	case "auto":
 		if a.interactive && !a.options.allMatched {
-			v, err := a.prompt(fmt.Sprintf("同步到宝塔证书目录 [%v]（true/false，回车保留）: ", baota), false)
+			v, err := a.prompt(fmt.Sprintf("同步到宝塔证书目录 [%v]（true/false，回车保留）: ", baota))
 			if err != nil {
 				return err
 			}
@@ -373,7 +364,7 @@ func (a *app) menu(ctx context.Context) error {
 	}
 	for ctx.Err() == nil {
 		fmt.Fprintln(a.out, "\n════════════════ VK SSL 终端管理 ════════════════\n1. 运行状态          2. 配置管理\n3. 证书列表          4. 更新证书\n5. 导出证书ZIP       6. Nginx管理\n7. 查看运行日志      8. 程序升级\n9. 服务管理          0. 退出")
-		choice, err := a.prompt("请选择: ", false)
+		choice, err := a.prompt("请选择: ")
 		if err != nil {
 			return err
 		}
@@ -390,11 +381,11 @@ func (a *app) menu(ctx context.Context) error {
 		case "4":
 			cmd = []string{"cert", "update"}
 		case "5":
-			name, e := a.prompt("证书名（可从证书列表获取）: ", false)
+			name, e := a.prompt("证书名（可从证书列表获取）: ")
 			if e != nil {
 				return e
 			}
-			out, e := a.prompt("ZIP保存路径: ", false)
+			out, e := a.prompt("ZIP保存路径: ")
 			if e != nil {
 				return e
 			}
@@ -402,7 +393,7 @@ func (a *app) menu(ctx context.Context) error {
 			cmd = []string{"cert", "export", name}
 		case "6":
 			fmt.Fprintln(a.out, "1. 自动检测  2. 测试  3. 部署证书  4. 部署记录  5. 还原记录  6. 删除记录  0. 返回")
-			v, e := a.prompt("请选择: ", false)
+			v, e := a.prompt("请选择: ")
 			if e != nil {
 				return e
 			}
@@ -416,7 +407,7 @@ func (a *app) menu(ctx context.Context) error {
 				if op == "deploy" {
 					label = "证书名: "
 				}
-				v, e := a.prompt(label, false)
+				v, e := a.prompt(label)
 				if e != nil {
 					return e
 				}
@@ -428,7 +419,7 @@ func (a *app) menu(ctx context.Context) error {
 			cmd = []string{"upgrade"}
 		case "9":
 			fmt.Fprintln(a.out, "1. 状态  2. 启动  3. 停止  4. 重启  0. 返回")
-			v, e := a.prompt("请选择: ", false)
+			v, e := a.prompt("请选择: ")
 			if e != nil {
 				return e
 			}

@@ -81,7 +81,7 @@ func TestCLIOptionsAndNoAccidentalActions(t *testing.T) {
 	}
 }
 
-func TestCredentialsReadOnlyAndMaskedConfig(t *testing.T) {
+func TestCredentialsReadOnlyAndVisibleConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	a := &app{options: options{config: path}}
 	if a.credentials() == nil {
@@ -90,17 +90,37 @@ func TestCredentialsReadOnlyAndMaskedConfig(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("CLI created config")
 	}
+	var submitted map[string]interface{}
 	a, output := testApp(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Password") != "secret" {
 			t.Error("missing authentication")
 		}
-		fmt.Fprint(w, `{"code":0,"data":{"key":"api-secret","password":"password-secret"}}`)
+		if r.Method == "POST" {
+			if err := json.NewDecoder(r.Body).Decode(&submitted); err != nil {
+				t.Error(err)
+			}
+			fmt.Fprint(w, `{"code":0,"msg":"success"}`)
+			return
+		}
+		fmt.Fprint(w, `{"code":0,"data":{"key":"api-secret","password":"password-secret","certSaveDir":"certs","nginxDir":"","domains":[],"callbackCommand":[],"enableAPI":false,"callbackIpWhitelist":[]}}`)
 	})
 	if err := a.configCommand(context.Background(), []string{"show"}); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(output.String(), "api-secret") || strings.Contains(output.String(), "password-secret") {
-		t.Fatal("secrets printed")
+	if !strings.Contains(output.String(), "api-secret") || !strings.Contains(output.String(), "password-secret") {
+		t.Fatal("config values were hidden")
+	}
+	output.Reset()
+	a.interactive = true
+	a.in = bufio.NewReader(strings.NewReader("new-api-key\n\n\nnew-password\n\n\n\n\n"))
+	if err := a.configCommand(context.Background(), []string{"edit"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), `API Key ["api-secret"]`) || !strings.Contains(output.String(), `管理后台口令 ["password-secret"]`) || strings.Contains(output.String(), "********") {
+		t.Fatal("edit prompts hid current values")
+	}
+	if submitted["key"] != "new-api-key" || submitted["password"] != "new-password" || submitted["certSaveDir"] != "certs" {
+		t.Fatalf("edit did not use normal line input or preserve unchanged fields: %+v", submitted)
 	}
 }
 

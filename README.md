@@ -117,7 +117,7 @@ chmod +x vk-ssl-auto-deploy-linux-amd64
 ```bash
 vk-ssl                                # 中文数字菜单
 vk-ssl status                         # 后台版本、连接与定时任务
-vk-ssl config show                    # 查看配置，密钥和口令脱敏
+vk-ssl config show                    # 查看完整配置，密钥和口令明文显示
 vk-ssl config edit                    # 交互修改基本/高级配置
 vk-ssl config apply --file config.json # 提交完整配置
 vk-ssl cert list --filter example.com # 按域名过滤
@@ -142,7 +142,7 @@ vk-ssl --help
 
 `证书名`使用 `cert list` 中的名称，不带 `.crt` 等扩展名。ZIP 默认拒绝覆盖已有文件；确需覆盖时添加 `--overwrite`。下载不完整、ZIP 无效或写入失败时，不会留下最终输出文件。
 
-配置编辑时回车保留当前值，单独输入 `-` 清空；数组使用 JSON，例如 `["example.com"]`。Nginx 路径可输入 `auto` 自动检测。API Key 和口令输入不回显。完整配置提交必须包含本 README 配置示例中的全部字段，防止遗漏字段被清空。
+配置编辑时回车保留当前值，单独输入 `-` 清空；数组使用 JSON，例如 `["example.com"]`。Nginx 路径可输入 `auto` 自动检测。终端中的所有输入正常回显，API Key、管理口令的当前值及配置查看结果均明文显示。完整配置提交必须包含本 README 配置示例中的全部字段，防止遗漏字段被清空。
 
 ### 自动化与自定义地址
 

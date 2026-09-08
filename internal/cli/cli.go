@@ -251,7 +251,7 @@ func (a *app) confirm(summary string) error {
 	if !a.interactive {
 		return usage("此操作需要 --yes；非交互调用不会读取输入")
 	}
-	s, err := a.prompt("确定继续？[y/N]: ", false)
+	s, err := a.prompt("确定继续？[y/N]: ")
 	if err != nil {
 		return err
 	}
@@ -261,7 +261,7 @@ func (a *app) confirm(summary string) error {
 	return nil
 }
 
-func (a *app) prompt(label string, secret bool) (string, error) {
+func (a *app) prompt(label string) (string, error) {
 	if !a.interactive {
 		return "", usage("此操作需要交互终端，请使用带完整参数的子命令")
 	}
@@ -275,25 +275,12 @@ func (a *app) prompt(label string, secret bool) (string, error) {
 		err  error
 	}
 	answers := make(chan answer, 1)
-	if secret {
-		fd := int(os.Stdin.Fd())
-		state, err := term.GetState(fd)
-		if err != nil {
-			return "", err
-		}
-		defer term.Restore(fd, state)
-		go func() { b, err := term.ReadPassword(fd); answers <- answer{string(b), err} }()
-	} else {
-		go func() { value, err := a.in.ReadString('\n'); answers <- answer{value, err} }()
-	}
+	go func() { value, err := a.in.ReadString('\n'); answers <- answer{value, err} }()
 	select {
 	case <-ctx.Done():
 		fmt.Fprintln(a.out)
 		return "", ctx.Err()
 	case result := <-answers:
-		if secret {
-			fmt.Fprintln(a.out)
-		}
 		return strings.TrimSpace(result.text), result.err
 	}
 }
@@ -359,7 +346,7 @@ func (a *app) help() {
 	fmt.Fprintln(a.out, `vk-ssl - SSL证书终端管理
   vk-ssl                         中文数字菜单
   status                         状态、版本、定时任务
-  config show | edit             配置查看（脱敏）/交互修改
+  config show | edit             配置查看（明文）/交互修改
   config apply --file config.json 提交完整配置（必须包含全部字段）
   cert list [--filter 域名]       证书列表
   cert update                    更新证书并等待结果
