@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"vk-ssl-auto-deploy-go/internal/config"
 )
@@ -380,7 +381,26 @@ func init() {
 		fmt.Print(string(data))
 	case "-V":
 		fmt.Print("nginx/1.24.0 built with OpenSSL 1.1.1")
-	case "-t", "-s reload":
+	case "-t":
+		if gate := os.Getenv("VK_SSL_TEST_DEPLOY_GATE"); gate != "" {
+			if f, err := os.OpenFile(gate+".entered", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); err == nil {
+				f.Close()
+				deadline := time.Now().Add(5 * time.Second)
+				for time.Now().Before(deadline) {
+					if _, err := os.Stat(gate + ".release"); err == nil {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				fmt.Print("first deployment rejected")
+				os.Exit(1)
+			}
+		}
+		if os.Getenv("VK_SSL_TEST_NGINX_FAIL_TEST") == "1" {
+			fmt.Print("simulated nginx config test failure")
+			os.Exit(1)
+		}
+	case "-s reload":
 	default:
 		os.Exit(2)
 	}
@@ -399,6 +419,8 @@ func TestBaotaDeploymentRejectsConflictBeforeWriting(t *testing.T) {
 	}
 	cfg.NginxDir = nginx
 	svc := NewNginxService(cfg)
+	newCert, newKey := filepath.Join(temp, "b.pem"), filepath.Join(temp, "b.key")
+	address := deploymentTestPair(t, newCert, newKey, "b.example.com")
 	configFile := filepath.Join(temp, "sites.conf")
 	oldCert := filepath.Join(temp, "a.example.com.pem")
 	oldKey := filepath.Join(temp, "a.example.com.key")
@@ -406,7 +428,7 @@ func TestBaotaDeploymentRejectsConflictBeforeWriting(t *testing.T) {
 	writeBaotaTestFile(t, oldKey)
 	content := "server {\n    listen 443 ssl;\n    server_name a.example.com;\n    root /www/wwwroot/a.example.com;\n" +
 		"    ssl_certificate " + formatNginxPath(oldCert) + ";\n    ssl_certificate_key " + formatNginxPath(oldKey) + ";\n}\n" +
-		"server {\n    listen 443 ssl;\n    server_name b.example.com;\n    root /www/wwwroot/a.example.com;\n" +
+		"server {\n    listen " + address + " ssl;\n    server_name b.example.com;\n    root /www/wwwroot/a.example.com;\n" +
 		"    ssl_certificate /old/b.pem;\n    ssl_certificate_key /old/b.key;\n}\n"
 	if err := os.WriteFile(configFile, []byte(content), 0644); err != nil {
 		t.Fatal(err)
@@ -418,7 +440,6 @@ func TestBaotaDeploymentRejectsConflictBeforeWriting(t *testing.T) {
 	t.Setenv("VK_SSL_TEST_NGINX_DUMP", dumpPath)
 	blocks := parseServerBlocksFromContent(content, configFile)
 	selected := []NginxServerBlock{blocks[1].block}
-	newCert, newKey := filepath.Join(temp, "b.pem"), filepath.Join(temp, "b.key")
 	result := svc.DeploySSLToServers(newCert, newKey, selected, temp, []string{"b.example.com"}, true)
 	if result.Success || !strings.Contains(result.Error, "映射冲突") {
 		t.Fatalf("manual mapping must reject the conflict: %+v", result)

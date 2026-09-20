@@ -248,14 +248,9 @@ func ParseCertificate(certPEM string) (*x509.Certificate, error) {
 	return cert, nil
 }
 
-// ExtractDomains 从证书中提取所有域名（CN和SAN）
+// ExtractDomains 提取可用于 TLS 主机名校验的 SAN 域名，CN 仅用于展示。
 func ExtractDomains(cert *x509.Certificate) []string {
 	domains := make(map[string]bool)
-
-	// CN
-	if cert.Subject.CommonName != "" {
-		domains[cert.Subject.CommonName] = true
-	}
 
 	// SAN
 	for _, name := range cert.DNSNames {

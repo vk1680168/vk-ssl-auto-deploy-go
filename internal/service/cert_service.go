@@ -246,6 +246,8 @@ func (s *CertService) GetCertDir() string {
 
 // SaveCertFiles 保存证书文件
 func (s *CertService) SaveCertFiles(fileName, certContent, keyContent string) error {
+	nginxDeploymentMu.Lock()
+	defer nginxDeploymentMu.Unlock()
 	if fileName == "" || strings.Contains(fileName, "..") || strings.ContainsAny(fileName, "/\\") {
 		return fmt.Errorf("非法证书文件名")
 	}

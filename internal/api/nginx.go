@@ -34,7 +34,7 @@ func (s *Server) ScanNginxServers(c *gin.Context) {
 	}
 
 	certDir := s.certService.GetCertDir()
-	certPath := filepath.Join(certDir, req.FileName+".crt")
+	certPath := filepath.Join(certDir, req.FileName+".pem")
 
 	data, err := os.ReadFile(certPath)
 	if err != nil {
@@ -141,46 +141,13 @@ func (s *Server) DeploySSLToNginx(c *gin.Context) {
 	}
 
 	certDir := s.certService.GetCertDir()
-	certPath := filepath.Join(certDir, req.FileName+".crt")
 	certFilePath := filepath.Join(certDir, req.FileName+".pem")
 	keyFilePath := filepath.Join(certDir, req.FileName+".key")
-
-	if _, err := os.Stat(certFilePath); os.IsNotExist(err) {
-		c.JSON(http.StatusOK, gin.H{
-			"code": 500,
-			"msg":  "证书文件不存在: " + certFilePath,
-		})
-		return
-	}
-	if _, err := os.Stat(keyFilePath); os.IsNotExist(err) {
-		c.JSON(http.StatusOK, gin.H{
-			"code": 500,
-			"msg":  "密钥文件不存在: " + keyFilePath,
-		})
-		return
-	}
-
-	certData, err := os.ReadFile(certPath)
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code": 500,
-			"msg":  "读取证书域名失败: " + err.Error(),
-		})
-		return
-	}
-	certInfo, err := util.ParseCertificateInfo(string(certData), req.FileName)
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"code": 500,
-			"msg":  "解析证书失败: " + err.Error(),
-		})
-		return
-	}
 
 	util.LogInfo("[SSL部署] 开始部署证书 %s 到 %d 个站点", req.FileName, len(req.Servers))
 
 	nginxService := s.certService.GetNginxService()
-	result := nginxService.DeploySSLToServers(certFilePath, keyFilePath, req.Servers, certDir, certInfo.Domains, req.BaotaMapping)
+	result := nginxService.DeploySSLToServers(certFilePath, keyFilePath, req.Servers, certDir, nil, req.BaotaMapping)
 
 	if result.Success {
 		c.JSON(http.StatusOK, gin.H{

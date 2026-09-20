@@ -7,16 +7,20 @@ import (
 	"strings"
 )
 
-// Certificate safety cannot rely on the line-oriented parser used for config
-// writeback: nginx also accepts includes, tabs, and multiline directives.
+// Keep source snapshots and include ownership alongside the parsed directives
+// so certificate mapping checks and deployment use the same Nginx syntax.
 type nginxConfigSource struct {
 	file  string
 	lines []string
 }
 
 type nginxCertificateScan struct {
-	references []nginxCertificateReference
-	err        error
+	references   []nginxCertificateReference
+	err          error
+	parseErr     error
+	sources      map[string]string
+	configDir    string
+	httpDefaults []nginxMappingDirective
 }
 
 type nginxCertificateReference struct {
@@ -31,6 +35,9 @@ type nginxMappingDirective struct {
 	terminator byte
 	line       int
 	endLine    int
+	start      int // Byte offsets in the original source, excluding surrounding whitespace.
+	end        int
+	blockEnd   int
 }
 
 func nginxConfigPathKey(name string) string {
@@ -42,16 +49,21 @@ func nginxConfigPathKey(name string) string {
 }
 
 func scanNginxCertificateReferences(sources []nginxConfigSource, blocks []NginxServerBlock) *nginxCertificateScan {
-	result := &nginxCertificateScan{}
+	result := &nginxCertificateScan{sources: make(map[string]string)}
 	if len(sources) == 0 {
 		result.err = fmt.Errorf("缺少 nginx -T 配置文件信息")
 		return result
+	}
+	result.configDir = filepath.Dir(sources[0].file)
+	for _, source := range sources {
+		result.sources[nginxConfigPathKey(source.file)] = strings.Join(source.lines, "\n")
 	}
 	files := make(map[string][]nginxMappingDirective, len(sources))
 	for _, source := range sources {
 		directives, err := parseNginxMappingDirectives(strings.Join(source.lines, "\n"))
 		if err != nil {
 			result.err = fmt.Errorf("%s: %w", source.file, err)
+			result.parseErr = result.err
 			return result
 		}
 		key := nginxConfigPathKey(source.file)
@@ -66,12 +78,13 @@ func scanNginxCertificateReferences(sources []nginxConfigSource, blocks []NginxS
 	// Includes inherit that ownership; shared includes are visited for each owner.
 	owners := make(map[string]NginxServerBlock, len(blocks))
 	for _, block := range blocks {
-		owners[fmt.Sprintf("%s:%d:%d", nginxConfigPathKey(block.ConfigFile), block.StartLine, block.EndLine)] = block
+		owners[fmt.Sprintf("%s:%d:%d", nginxConfigPathKey(block.ConfigFile), block.sourceStart, block.sourceEnd)] = block
 	}
 	type scope struct {
 		ownerKey    string
 		description string
 		serverLevel bool
+		httpLevel   bool
 	}
 	active := make(map[string]bool)
 	visited := make(map[string]bool)
@@ -95,14 +108,18 @@ func scanNginxCertificateReferences(sources []nginxConfigSource, blocks []NginxS
 			if directive.terminator == '{' {
 				stack = append(stack, current)
 				current.serverLevel = false
+				current.httpLevel = name == "http"
 				if name == "server" {
 					current = scope{description: fmt.Sprintf("配置 %s:%d", file, directive.line), serverLevel: true}
-					if block, ok := owners[fmt.Sprintf("%s:%d:%d", file, directive.line, directive.endLine)]; ok {
+					if block, ok := owners[fmt.Sprintf("%s:%d:%d", file, directive.start, directive.blockEnd)]; ok {
 						current.ownerKey = serverBlockKey(block)
 						current.description = fmt.Sprintf("未选中站点 %s（%s #%d）", strings.Join(block.ServerNames, ", "), block.ConfigFile, block.ServerIndex)
 					}
 				}
 				continue
+			}
+			if current.httpLevel && name != "include" {
+				result.httpDefaults = append(result.httpDefaults, directive)
 			}
 			switch name {
 			case "include":
@@ -178,7 +195,7 @@ func parseNginxMappingDirectives(content string) ([]nginxMappingDirective, error
 	var args []string
 	var word []byte
 	var stack []int
-	line, startLine := 1, 1
+	line, startLine, startOffset := 1, 1, 0
 	var quote byte
 	inWord, afterQuote, comment := false, false, false
 	flush := func() {
@@ -188,13 +205,14 @@ func parseNginxMappingDirectives(content string) ([]nginxMappingDirective, error
 			inWord = false
 		}
 	}
-	finish := func(end byte) error {
+	finish := func(end byte, offset int) error {
 		flush()
 		if end == '}' {
 			if len(args) != 0 || len(stack) == 0 {
 				return fmt.Errorf("第 %d 行存在无法解析的块结尾", line)
 			}
 			result[stack[len(stack)-1]].endLine = line
+			result[stack[len(stack)-1]].blockEnd = offset + 1
 			stack = stack[:len(stack)-1]
 		} else if len(args) == 0 {
 			return fmt.Errorf("第 %d 行缺少指令名", line)
@@ -205,7 +223,7 @@ func parseNginxMappingDirectives(content string) ([]nginxMappingDirective, error
 			}
 			stack = append(stack, len(result))
 		}
-		result = append(result, nginxMappingDirective{args: args, terminator: end, line: startLine})
+		result = append(result, nginxMappingDirective{args: args, terminator: end, line: startLine, start: startOffset, end: offset + 1})
 		args = nil
 		return nil
 	}
@@ -237,13 +255,14 @@ func parseNginxMappingDirectives(content string) ([]nginxMappingDirective, error
 				continue
 			}
 			if c == ';' || c == '{' || c == '}' {
-				if err := finish(c); err != nil {
+				if err := finish(c, i); err != nil {
 					return nil, err
 				}
 				continue
 			}
 			if len(args) == 0 {
 				startLine = line
+				startOffset = i
 			}
 			inWord = true
 			if c == '"' || c == '\'' {
@@ -289,7 +308,7 @@ func parseNginxMappingDirectives(content string) ([]nginxMappingDirective, error
 			continue
 		}
 		if c == ';' || (c == '{' && (len(word) == 0 || word[len(word)-1] != '$')) {
-			if err := finish(c); err != nil {
+			if err := finish(c, i); err != nil {
 				return nil, err
 			}
 			continue

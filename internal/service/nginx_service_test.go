@@ -184,8 +184,10 @@ func TestApplySSLToServerBlockOmitsQuotesForBaotaPaths(t *testing.T) {
 		"    server_name aa.vk520.cc;",
 		"}",
 	}
-	updated := applySSLToServerBlock(lines, "/vk-cert/aa.vk520.cc.pem", "/vk-cert/aa.vk520.cc.key", "/vk-cert", nginxCapabilities{})
-	content := strings.Join(updated, "\n")
+	content, err := rewriteSSLServer(strings.Join(lines, "\n"), "/vk-cert/aa.vk520.cc.pem", "/vk-cert/aa.vk520.cc.key", "/vk-cert", nginxCapabilities{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(content, "ssl_certificate    /vk-cert/aa.vk520.cc.pem;") {
 		t.Fatalf("certificate path should be unquoted: %s", content)
 	}
@@ -210,7 +212,7 @@ func TestParseServerBlockRootPathAndBaotaSiteName(t *testing.T) {
 func TestParseServerNameIgnoresInlineComment(t *testing.T) {
 	config := `server {
     listen 80;
-    server_name fsq.pub *.fsq.pub *.guangyingwangluo.cn dev.vk520.cc  #域名空格多域名用空格分隔
+    server_name fsq.pub *.fsq.pub *.guangyingwangluo.cn dev.vk520.cc;  #域名空格多域名用空格分隔
     root /www/wwwroot/fsq.pub;
 }`
 

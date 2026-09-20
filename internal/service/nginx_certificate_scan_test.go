@@ -148,6 +148,10 @@ func TestBaotaDeploymentRejectsUnresolvedTLSBeforeWriting(t *testing.T) {
 			}
 			cfg.NginxDir = nginx
 			svc := NewNginxService(cfg)
+			cert, key := filepath.Join(temp, "a.pem"), filepath.Join(temp, "a.key")
+			address := deploymentTestPair(t, cert, key, "a.example.com")
+			certData, _ := os.ReadFile(cert)
+			keyData, _ := os.ReadFile(key)
 			configFile := filepath.Join(temp, "sites.conf")
 			// A missing include is rejected on all platforms without touching /www.
 			body := "include tls.conf;"
@@ -160,7 +164,7 @@ func TestBaotaDeploymentRejectsUnresolvedTLSBeforeWriting(t *testing.T) {
 			} else if tls == "incomplete include" {
 				fragment = ""
 			}
-			content := "server {\n listen 80;\n server_name a.example.com;\n root /www/wwwroot/a.example.com;\n}\nserver {\n server_name b.example.com;\n root /var/www/b.example.com;\n" + body + "\n}\n"
+			content := "server {\n listen " + address + " ssl;\n server_name a.example.com;\n root /www/wwwroot/a.example.com;\n}\nserver {\n server_name b.example.com;\n root /var/www/b.example.com;\n" + body + "\n}\n"
 			if err := os.WriteFile(configFile, []byte(content), 0644); err != nil {
 				t.Fatal(err)
 			}
@@ -174,14 +178,11 @@ func TestBaotaDeploymentRejectsUnresolvedTLSBeforeWriting(t *testing.T) {
 			}
 			t.Setenv("VK_SSL_TEST_NGINX_DUMP", dumpFile)
 			selected := svc.MatchCertDomains(svc.ParseServerBlocks(dump), []string{"a.example.com"}).Matched
-			cert, key := filepath.Join(temp, "a.pem"), filepath.Join(temp, "a.key")
-			writeBaotaTestFile(t, cert)
-			writeBaotaTestFile(t, key)
 			result := svc.DeploySSLToServers(cert, key, selected, temp, []string{"a.example.com"}, true)
 			if result.Success || !strings.Contains(result.Error, "映射冲突") {
 				t.Fatalf("expected rejection before deployment: %+v", result)
 			}
-			for file, want := range map[string]string{configFile: content, cert: "fixture", key: "fixture", dumpFile + ".last-command": "-T"} {
+			for file, want := range map[string]string{configFile: content, cert: string(certData), key: string(keyData), dumpFile + ".last-command": "-T"} {
 				data, err := os.ReadFile(file)
 				if err != nil || string(data) != want {
 					t.Fatalf("file changed: %s, err=%v", file, err)
@@ -191,6 +192,16 @@ func TestBaotaDeploymentRejectsUnresolvedTLSBeforeWriting(t *testing.T) {
 				t.Fatalf("unexpected backup writes: %v", err)
 			}
 			result = svc.DeploySSLToServers(cert, key, selected, temp, []string{"a.example.com"}, false)
+			if tls == "incomplete include" {
+				if result.Success || !strings.Contains(result.Error, "HTTPS 冲突") {
+					t.Fatalf("missing include must block conflict checks even without mapping: %+v", result)
+				}
+				data, err := os.ReadFile(configFile)
+				if err != nil || string(data) != content {
+					t.Fatalf("rejected deployment changed the config: %v", err)
+				}
+				return
+			}
 			if !result.Success {
 				t.Fatalf("deployment with mapping disabled should remain available: %+v", result)
 			}
