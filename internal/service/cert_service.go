@@ -1,6 +1,8 @@
 package service
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,6 +15,8 @@ import (
 	"vk-ssl-auto-deploy-go/internal/client"
 	"vk-ssl-auto-deploy-go/internal/config"
 	"vk-ssl-auto-deploy-go/internal/util"
+
+	"golang.org/x/net/idna"
 )
 
 const remoteCertListPageSize = 10000
@@ -244,15 +248,127 @@ func (s *CertService) GetCertDir() string {
 	return certDir
 }
 
-// SaveCertFiles 保存证书文件
-func (s *CertService) SaveCertFiles(fileName, certContent, keyContent string) error {
+// ValidateCertPair 校验证书与私钥配对、证书在有效期内且覆盖全部指定域名，返回叶子证书。
+func ValidateCertPair(certContent, keyContent string, domains []string) (*x509.Certificate, error) {
+	if strings.TrimSpace(certContent) == "" || strings.TrimSpace(keyContent) == "" {
+		return nil, fmt.Errorf("证书或私钥内容为空")
+	}
+	pair, err := tls.X509KeyPair([]byte(certContent), []byte(keyContent))
+	if err != nil {
+		return nil, fmt.Errorf("证书与私钥校验失败: %w", err)
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return nil, fmt.Errorf("解析证书失败: %w", err)
+	}
+	now := time.Now()
+	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+		return nil, fmt.Errorf("证书不在有效期内（%s 至 %s）", leaf.NotBefore.Format(time.RFC3339), leaf.NotAfter.Format(time.RFC3339))
+	}
+	if len(domains) == 0 {
+		return nil, fmt.Errorf("未指定证书域名")
+	}
+	for _, domain := range domains {
+		if !certCoversDomain(leaf, domain) {
+			return nil, fmt.Errorf("证书域名不匹配：请求 %s，证书包含 %s", domain, strings.Join(leaf.DNSNames, ","))
+		}
+	}
+	return leaf, nil
+}
+
+// certCoversDomain 通配符域名要求证书 SAN 中精确包含，普通域名按 TLS 主机名规则校验。
+func certCoversDomain(cert *x509.Certificate, domain string) bool {
+	domain = normalizeCertDomain(domain)
+	if domain == "" {
+		return false
+	}
+	if strings.HasPrefix(domain, "*.") {
+		// SAN 不做规范化：带末尾点或空白的 SAN 在 TLS 校验中无效，不能视为匹配。
+		for _, name := range cert.DNSNames {
+			if strings.ToLower(name) == domain {
+				return true
+			}
+		}
+		return false
+	}
+	return cert.VerifyHostname(domain) == nil
+}
+
+// normalizeCertDomain 转为小写 ASCII（国际化域名按 IDNA 查找规则映射为 punycode），与证书 SAN 的存储形式一致。
+func normalizeCertDomain(domain string) string {
+	domain = strings.TrimSuffix(strings.TrimSpace(domain), ".")
+	wildcard := strings.HasPrefix(domain, "*.")
+	if wildcard {
+		domain = domain[2:]
+	}
+	if ascii, err := idna.Lookup.ToASCII(domain); err == nil {
+		domain = ascii
+	}
+	domain = strings.ToLower(domain)
+	if wildcard && domain != "" {
+		return "*." + domain
+	}
+	return domain
+}
+
+// remoteTimestamp 将远端时间戳转为时间，兼容秒级和毫秒级，非正数返回零值。
+func remoteTimestamp(ts int64) time.Time {
+	if ts <= 0 {
+		return time.Time{}
+	}
+	if ts < 1e12 {
+		return time.Unix(ts, 0)
+	}
+	return time.UnixMilli(ts)
+}
+
+// dedupeRemoteCerts 同一域名集合存在多个签发记录（如续期前后）时，只保留过期时间最晚的一个，
+// 避免旧证书按列表顺序覆盖新证书。
+func dedupeRemoteCerts(certs []client.CertItem) []client.CertItem {
+	index := make(map[string]int, len(certs))
+	result := make([]client.CertItem, 0, len(certs))
+	for _, cert := range certs {
+		names := make([]string, 0, len(cert.Domains))
+		for _, d := range cert.Domains {
+			names = append(names, normalizeCertDomain(d))
+		}
+		sort.Strings(names)
+		key := strings.Join(names, ",")
+		if i, exists := index[key]; exists {
+			if cert.ExpireTime > result[i].ExpireTime {
+				result[i] = cert
+			}
+			continue
+		}
+		index[key] = len(result)
+		result = append(result, cert)
+	}
+	return result
+}
+
+// CertSaveOptions 保存证书时的额外校验。
+type CertSaveOptions struct {
+	RejectOlder      bool      // 拒绝比本地证书更早过期的证书
+	ExpectedNotAfter time.Time // 远端记录的到期时间，零值不校验
+}
+
+// remoteExpireTolerance 证书到期时间允许早于远端记录的误差（远端记录可能只精确到天或存在时区差）。
+const remoteExpireTolerance = 24 * time.Hour
+
+// SaveCertFiles 校验后保存证书文件。
+func (s *CertService) SaveCertFiles(fileName string, domains []string, certContent, keyContent string, opts CertSaveOptions) error {
 	nginxDeploymentMu.Lock()
 	defer nginxDeploymentMu.Unlock()
 	if fileName == "" || strings.Contains(fileName, "..") || strings.ContainsAny(fileName, "/\\") {
 		return fmt.Errorf("非法证书文件名")
 	}
-	if strings.TrimSpace(certContent) == "" || strings.TrimSpace(keyContent) == "" {
-		return fmt.Errorf("证书或私钥内容为空")
+	leaf, err := ValidateCertPair(certContent, keyContent, domains)
+	if err != nil {
+		return err
+	}
+	if !opts.ExpectedNotAfter.IsZero() && leaf.NotAfter.Before(opts.ExpectedNotAfter.Add(-remoteExpireTolerance)) {
+		return fmt.Errorf("下载的证书到期时间（%s）早于远端记录（%s），已拒绝保存",
+			leaf.NotAfter.Format(time.RFC3339), opts.ExpectedNotAfter.Format(time.RFC3339))
 	}
 	certDir := s.GetCertDir()
 
@@ -261,23 +377,90 @@ func (s *CertService) SaveCertFiles(fileName, certContent, keyContent string) er
 		return err
 	}
 
-	// 保存三个文件
-	crtFile := filepath.Join(certDir, fileName+".crt")
-	keyFile := filepath.Join(certDir, fileName+".key")
-	pemFile := filepath.Join(certDir, fileName+".pem")
+	if opts.RejectOlder {
+		if data, err := os.ReadFile(filepath.Join(certDir, fileName+".crt")); err == nil {
+			if local, err := util.ParseCertificate(string(data)); err == nil && leaf.NotAfter.Before(local.NotAfter) {
+				return fmt.Errorf("下载的证书（%s 到期）早于本地证书（%s 到期），已拒绝覆盖",
+					leaf.NotAfter.Format(time.RFC3339), local.NotAfter.Format(time.RFC3339))
+			}
+		}
+	}
 
-	if err := os.WriteFile(crtFile, []byte(certContent), 0644); err != nil {
-		return err
+	files := []struct {
+		path    string
+		content string
+		perm    os.FileMode
+	}{
+		{filepath.Join(certDir, fileName+".crt"), certContent, 0644},
+		{filepath.Join(certDir, fileName+".key"), keyContent, 0600},
+		{filepath.Join(certDir, fileName+".pem"), certContent, 0644},
 	}
-	if err := os.WriteFile(keyFile, []byte(keyContent), 0600); err != nil {
-		return err
+
+	// 先完整写入临时文件，再逐个替换；替换中途失败时回滚，避免证书与私钥不配对。
+	temps := make([]string, 0, len(files))
+	defer func() {
+		for _, temp := range temps {
+			os.Remove(temp)
+		}
+	}()
+	for _, f := range files {
+		temp, err := writeTempFile(certDir, filepath.Base(f.path), f.content, f.perm)
+		if err != nil {
+			return err
+		}
+		temps = append(temps, temp)
 	}
-	if err := os.WriteFile(pemFile, []byte(certContent), 0644); err != nil {
-		return err
+
+	type original struct {
+		data   []byte
+		exists bool
+	}
+	originals := make([]original, len(files))
+	for i, f := range files {
+		data, err := os.ReadFile(f.path)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		originals[i] = original{data: data, exists: err == nil}
+	}
+	for i, f := range files {
+		if err := os.Rename(temps[i], f.path); err != nil {
+			for j := 0; j < i; j++ {
+				if originals[j].exists {
+					os.WriteFile(files[j].path, originals[j].data, files[j].perm)
+				} else {
+					os.Remove(files[j].path)
+				}
+			}
+			return fmt.Errorf("替换证书文件失败: %w", err)
+		}
 	}
 
 	util.LogSuccess("[证书保存] %s.crt, %s.key, %s.pem", fileName, fileName, fileName)
 	return nil
+}
+
+func writeTempFile(dir, base, content string, perm os.FileMode) (string, error) {
+	f, err := os.CreateTemp(dir, "."+base+".*.tmp")
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	_, err = f.WriteString(content)
+	if syncErr := f.Sync(); err == nil {
+		err = syncErr
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Chmod(name, perm)
+	}
+	if err != nil {
+		os.Remove(name)
+		return "", err
+	}
+	return name, nil
 }
 
 // GetLocalCertRemainingDays 获取本地证书剩余天数
@@ -388,19 +571,28 @@ func (s *CertService) runDeployTask(id string) (result *DeployResult) {
 
 	// 步骤1：获取证书列表
 	util.LogInfo("\n[步骤1] 获取证书列表...")
-	certListResp, err := s.apiClient.GetCertList(1, 10000)
-	if err != nil {
-		result.Message = fmt.Sprintf("获取证书列表失败: %v", err)
-		result.Error = err.Error()
-		return result
+	var certList []client.CertItem
+	for pageIndex := 1; ; pageIndex++ {
+		certListResp, err := s.apiClient.GetCertList(pageIndex, remoteCertListPageSize)
+		if err != nil {
+			result.Message = fmt.Sprintf("获取证书列表失败: %v", err)
+			result.Error = err.Error()
+			return result
+		}
+		if certListResp == nil || certListResp.Code != 0 {
+			msg := "响应为空"
+			if certListResp != nil {
+				msg = certListResp.Msg
+			}
+			result.Message = fmt.Sprintf("获取证书列表失败: %s", msg)
+			return result
+		}
+		certList = append(certList, certListResp.Data.Rows...)
+		if len(certListResp.Data.Rows) == 0 || len(certList) >= certListResp.Data.Total {
+			break
+		}
 	}
 
-	if certListResp.Code != 0 {
-		result.Message = fmt.Sprintf("获取证书列表失败: %s", certListResp.Msg)
-		return result
-	}
-
-	certList := certListResp.Data.Rows
 	result.Stats.TotalCerts = len(certList)
 	util.LogSuccess("[步骤1] 共获取 %d 个证书\n", len(certList))
 
@@ -421,7 +613,7 @@ func (s *CertService) runDeployTask(id string) (result *DeployResult) {
 
 	certStatusList := make([]certStatus, 0, len(certList))
 
-	for _, cert := range certList {
+	for _, cert := range dedupeRemoteCerts(certList) {
 		result.Stats.CheckedCerts++
 		fileName := GenerateFileName(cert.Domains)
 		remainingDays := s.GetLocalCertRemainingDays(fileName)
@@ -535,7 +727,10 @@ func (s *CertService) runDeployTask(id string) (result *DeployResult) {
 			}
 			fileName := GenerateFileName(requested.Domains)
 			if err == nil {
-				err = s.SaveCertFiles(fileName, cert.CertData.Pem, cert.CertData.Key)
+				err = s.SaveCertFiles(fileName, requested.Domains, cert.CertData.Pem, cert.CertData.Key, CertSaveOptions{
+					RejectOlder:      true,
+					ExpectedNotAfter: remoteTimestamp(requested.ExpireTime),
+				})
 			}
 			if err != nil {
 				result.Stats.FailedCerts++

@@ -1,7 +1,10 @@
 package api
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -98,8 +101,11 @@ func TestAuthenticatedLogStreamAcknowledgesThenBroadcasts(t *testing.T) {
 
 func TestDownloadCertRejectsIncompleteAndSetsLength(t *testing.T) {
 	srv, cfg := terminalServer(t)
-	os.MkdirAll(cfg.GetCertSaveDir(), 0700)
-	os.WriteFile(filepath.Join(cfg.GetCertSaveDir(), "example.com.crt"), []byte("test-cert"), 0600)
+	if err := os.MkdirAll(cfg.GetCertSaveDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM := deploymentCertificate(t, "example.com", []string{"example.com"})
+	otherCert, otherKey := deploymentCertificate(t, "example.com", []string{"example.com"})
 	request := func() *http.Response {
 		req, _ := http.NewRequest("GET", srv.URL+"/admin/api/cert/download/example.com", nil)
 		req.Header.Set("X-Password", "secret")
@@ -111,15 +117,76 @@ func TestDownloadCertRejectsIncompleteAndSetsLength(t *testing.T) {
 	}
 	resp := request()
 	resp.Body.Close()
-	if resp.StatusCode == 200 {
-		t.Fatal("incomplete ZIP reported successful")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing certificate status=%d", resp.StatusCode)
 	}
-	for _, ext := range []string{"key", "pem"} {
-		os.WriteFile(filepath.Join(cfg.GetCertSaveDir(), "example.com."+ext), []byte("test-data"), 0600)
+	write := func(ext string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(cfg.GetCertSaveDir(), "example.com."+ext), data, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
+	write("crt", certPEM)
 	resp = request()
-	defer resp.Body.Close()
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("incomplete certificate status=%d", resp.StatusCode)
+	}
+	write("key", keyPEM)
+	write("pem", certPEM)
+	resp = request()
+	data, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if resp.StatusCode != 200 || resp.ContentLength <= 0 || resp.Header.Get("Content-Type") != "application/zip" {
 		t.Fatalf("ZIP response: %d, %d", resp.StatusCode, resp.ContentLength)
+	}
+	if int64(len(data)) != resp.ContentLength {
+		t.Fatalf("ZIP length=%d, want %d", len(data), resp.ContentLength)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]byte{"example.com.crt": certPEM, "example.com.key": keyPEM, "example.com.pem": certPEM}
+	if len(archive.File) != len(want) {
+		t.Fatalf("ZIP files=%d, want %d", len(archive.File), len(want))
+	}
+	for _, entry := range archive.File {
+		f, err := entry.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := io.ReadAll(f)
+		f.Close()
+		if err != nil || !bytes.Equal(content, want[entry.Name]) {
+			t.Fatalf("incorrect ZIP entry %s: %v", entry.Name, err)
+		}
+		delete(want, entry.Name)
+	}
+
+	for _, tc := range []struct {
+		name string
+		crt  []byte
+		key  []byte
+		pem  []byte
+	}{
+		{"mismatched key", certPEM, otherKey, certPEM},
+		{"different pem", certPEM, keyPEM, otherCert},
+		{"empty pem", certPEM, keyPEM, nil},
+		{"invalid certificate", []byte("invalid"), keyPEM, []byte("invalid")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write("crt", tc.crt)
+			write("key", tc.key)
+			write("pem", tc.pem)
+			resp := request()
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest || resp.Header.Get("Content-Disposition") != "" {
+				t.Fatalf("invalid certificate download: status=%d, disposition=%q", resp.StatusCode, resp.Header.Get("Content-Disposition"))
+			}
+		})
 	}
 }

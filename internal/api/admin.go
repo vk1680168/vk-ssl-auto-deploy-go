@@ -3,9 +3,9 @@ package api
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -129,18 +129,14 @@ func (s *Server) DownloadCert(c *gin.Context) {
 		return
 	}
 
-	certDir := s.certService.GetCertDir()
-
-	// 检查证书文件是否存在
-	crtFile := filepath.Join(certDir, fileName+".crt")
-	keyFile := filepath.Join(certDir, fileName+".key")
-	pemFile := filepath.Join(certDir, fileName+".pem")
-
-	if _, err := os.Stat(crtFile); os.IsNotExist(err) {
-		c.JSON(http.StatusNotFound, gin.H{
-			"code": 404,
-			"msg":  "证书文件不存在",
-		})
+	// 与保存操作同步读取，后续压缩只使用这份已校验的内存快照。
+	files, err := s.certService.ReadCertFiles(fileName)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, service.ErrCertNotFound) {
+			status = http.StatusNotFound
+		}
+		c.JSON(status, gin.H{"code": status, "msg": err.Error()})
 		return
 	}
 
@@ -148,19 +144,13 @@ func (s *Server) DownloadCert(c *gin.Context) {
 	var buf bytes.Buffer
 	zipWriter := zip.NewWriter(&buf)
 
-	// Require all three files; never return a successful but incomplete archive.
-	for _, filePath := range []string{crtFile, keyFile, pemFile} {
-		data, err := os.ReadFile(filePath)
-		if err != nil || len(data) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "证书文件不完整或无法读取: " + filepath.Base(filePath)})
-			return
-		}
-		w, err := zipWriter.Create(filepath.Base(filePath))
+	for _, file := range files {
+		w, err := zipWriter.Create(file.Name)
 		if err != nil {
 			c.JSON(500, gin.H{"code": 500, "msg": "创建ZIP失败"})
 			return
 		}
-		if _, err := w.Write(data); err != nil {
+		if _, err := w.Write(file.Data); err != nil {
 			c.JSON(500, gin.H{"code": 500, "msg": "写入ZIP失败"})
 			return
 		}
@@ -299,7 +289,7 @@ func (s *Server) HandleCertCallback(c *gin.Context) {
 	fileName := service.GenerateFileName([]string{domain})
 
 	// 保存证书文件
-	if err := s.certService.SaveCertFiles(fileName, certContent, keyContent); err != nil {
+	if err := s.certService.SaveCertFiles(fileName, []string{domain}, certContent, keyContent, service.CertSaveOptions{}); err != nil {
 		util.LogError("[证书回调] 保存证书失败: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code": 500,

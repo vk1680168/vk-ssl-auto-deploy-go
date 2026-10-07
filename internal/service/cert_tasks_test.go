@@ -1,7 +1,13 @@
 package service
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -48,12 +54,37 @@ func taskService(t *testing.T, m *taskAPI) *CertService {
 	return s
 }
 
-func downloadFor(ids ...string) *client.CertDownloadResponse {
+// testCertPEM 生成自签名证书与私钥（PEM），notAfter 为零值时默认 90 天后过期。
+func testCertPEM(t *testing.T, notAfter time.Time, domains ...string) (string, string) {
+	t.Helper()
+	if notAfter.IsZero() {
+		notAfter = time.Now().Add(90 * 24 * time.Hour)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), DNSNames: domains,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: notAfter,
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: priv}))
+}
+
+func downloadFor(t *testing.T, ids ...string) *client.CertDownloadResponse {
+	t.Helper()
 	r := &client.CertDownloadResponse{}
 	for _, id := range ids {
 		c := client.DownloadCert{ID: id, Domains: []string{id + ".example.com"}}
-		c.CertData.Pem = "test-certificate"
-		c.CertData.Key = "test-private-key"
+		c.CertData.Pem, c.CertData.Key = testCertPEM(t, time.Time{}, id+".example.com")
 		r.Data.Certs = append(r.Data.Certs, c)
 	}
 	return r
@@ -101,10 +132,10 @@ func TestCertTaskCountsRequestedCertificatesAndFailures(t *testing.T) {
 		err                     error
 		wantSuccess, wantFailed int
 	}{
-		{"complete", downloadFor("a", "b"), nil, 2, 0},
-		{"missing", downloadFor("a"), nil, 1, 1},
-		{"duplicate", downloadFor("a", "a", "b"), nil, 1, 1},
-		{"unexpected", downloadFor("a", "b", "extra"), nil, 2, 0},
+		{"complete", downloadFor(t, "a", "b"), nil, 2, 0},
+		{"missing", downloadFor(t, "a"), nil, 1, 1},
+		{"duplicate", downloadFor(t, "a", "a", "b"), nil, 1, 1},
+		{"unexpected", downloadFor(t, "a", "b", "extra"), nil, 2, 0},
 		{"network", nil, errors.New("network unavailable"), 0, 2},
 		{"api", &client.CertDownloadResponse{Code: 500, Msg: "denied"}, nil, 0, 2},
 	} {
@@ -129,7 +160,7 @@ func TestCertTaskCountsRequestedCertificatesAndFailures(t *testing.T) {
 func TestCertTaskSaveAndPostDeploymentFailures(t *testing.T) {
 	for _, kind := range []string{"save", "nginx", "callback"} {
 		t.Run(kind, func(t *testing.T) {
-			s := taskService(t, &taskAPI{rows: []client.CertItem{{ID: "a", Domains: []string{"a.example.com"}}}, response: downloadFor("a")})
+			s := taskService(t, &taskAPI{rows: []client.CertItem{{ID: "a", Domains: []string{"a.example.com"}}}, response: downloadFor(t, "a")})
 			switch kind {
 			case "save":
 				if err := os.WriteFile(s.GetCertDir(), []byte("not a directory"), 0600); err != nil {
