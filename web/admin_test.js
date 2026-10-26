@@ -9,6 +9,212 @@ const script = template.match(/<script>([\s\S]*?)<\/script>/)[1];
 const baotaServer = { serverNames: ['example.com'], rootPath: '/www/wwwroot/example.com', baotaSiteName: 'example.com', writable: true };
 const otherServer = { serverNames: ['other.com'], rootPath: '/var/www/other.com', writable: true };
 
+function certActionFixture(options = {}) {
+  const fixture = loadAdmin();
+  const { context } = fixture;
+  const buttons = [{ disabled: false }, { disabled: false }];
+  const state = { requests: [], confirms: [], alerts: [], refreshes: 0, buttons };
+  context.document.querySelectorAll = () => buttons;
+  context.showConfirm = async (title, message) => { state.confirms.push({ title, message }); return options.confirm !== false; };
+  context.showAlert = async (title, message, type) => { state.alerts.push({ title, message, type }); };
+  context.addLog = () => {};
+  context.loadCertList = async () => { state.refreshes++; };
+  context.authenticatedFetch = async (url, request) => {
+    state.requests.push({ url, request });
+    if (!request) return { json: async () => ({ code: 0, data: { certDir: '/current/certs', nginxConfigured: options.nginx === true } }) };
+    return { json: async () => options.result || ({ code: 0, data: {
+      operationId: 'operation-id', stats: { success: 1, skipped: 0, failed: 0 }, nginxCheck: 'skipped',
+      items: [{ fileName: 'example.com-2', result: 'success', backupId: 'backup-id' }],
+    } }) };
+  };
+  return { ...fixture, state };
+}
+
+test('certificate deletion cancel releases the guard without POST', async () => {
+  const { context, state } = certActionFixture({ confirm: false });
+  await context.deleteLocalCert('example.com-2');
+  assert.equal(state.requests.length, 1);
+  assert.equal(state.refreshes, 0);
+  assert.equal(state.confirms[0].message, '即将删除证书 example.com-2 的同名 .crt、.key、.pem 文件，是否确认删除？');
+  assert.ok(state.buttons.every((button) => !button.disabled));
+});
+
+test('invalid current certificate directory prevents confirmation and submission', async () => {
+  const { context, state } = certActionFixture();
+  context.authenticatedFetch = async (url, request) => {
+    state.requests.push({ url, request });
+    assert.equal(request, undefined);
+    return { json: async () => ({ code: 0, data: { certDir: '/invalid', certDirError: '证书目录不可用', nginxConfigured: true } }) };
+  };
+  await context.restoreLocalCert('backup-id');
+  assert.equal(state.requests.length, 1);
+  assert.equal(state.confirms.length, 0);
+  assert.match(state.alerts[0].message, /证书目录不可用/);
+  assert.match(state.alerts[0].message, /操作尚未提交/);
+  assert.ok(state.buttons.every((button) => !button.disabled));
+});
+
+test('operation history remains visible with a directory error and no restore action', async () => {
+  const { context, elements } = loadAdmin();
+  context.authenticatedFetch = async () => ({ json: async () => ({ code: 0, data: {
+    certDirError: '证书目录不可用：<invalid>', page: 1, pageSize: 20, total: 1,
+    items: [{ operationId: 'record-id', batchId: 'batch-id', type: 'delete', sourceIp: '127.0.0.1', time: new Date().toISOString(),
+      stats: { success: 1 }, items: [{ fileName: 'a', backupId: 'backup-a', result: 'success', recoverable: false, restoreReason: '证书目录不可用' }] }],
+  } }) });
+  await context.loadCertOperations(1);
+  const html = elements.get('certOperationsBody').innerHTML;
+  assert.match(html, /历史记录仍可查询/);
+  assert.match(html, /record-id/);
+  assert.match(html, /&lt;invalid&gt;/);
+  assert.doesNotMatch(html, /<invalid>|data-backup-id=/);
+});
+
+test('certificate action guards both the confirmation and pending request', async () => {
+  const { context, state } = certActionFixture();
+  let confirmResolve;
+  context.showConfirm = () => new Promise((resolve) => { confirmResolve = resolve; });
+  const originalFetch = context.authenticatedFetch;
+  let requestResolve;
+  context.authenticatedFetch = (url, request) => request
+    ? new Promise((resolve) => { state.requests.push({ url, request }); requestResolve = resolve; })
+    : originalFetch(url, request);
+  const first = context.deleteLocalCert('example.com-2');
+  await new Promise(setImmediate);
+  assert.ok(state.buttons.every((button) => button.disabled));
+  await context.deleteLocalCert('example.com-2');
+  assert.equal(state.requests.length, 1);
+  confirmResolve(true);
+  await new Promise(setImmediate);
+  await context.deleteExpiredCerts();
+  assert.equal(state.requests.length, 2);
+  assert.deepEqual(JSON.parse(state.requests[1].request.body), { fileName: 'example.com-2' });
+  requestResolve({ json: async () => ({ code: 0, data: { operationId: 'id', stats: { success: 1 }, items: [] } }) });
+  await first;
+  assert.equal(state.refreshes, 1);
+  assert.ok(state.buttons.every((button) => !button.disabled));
+});
+
+test('expired cleanup ignores the current search and explains one batch test', async () => {
+  const { context, state } = certActionFixture({ nginx: true });
+  context.document.getElementById('certSearch').value = 'only-one-domain';
+  await context.deleteExpiredCerts();
+  const request = state.requests.at(-1);
+  assert.equal(request.url, '/admin/api/cert/delete-expired');
+  assert.deepEqual(JSON.parse(request.request.body), {});
+  assert.match(state.confirms[0].message, /全部本地已过期证书/);
+  assert.match(state.confirms[0].message, /不受当前搜索条件影响/);
+  assert.match(state.confirms[0].message, /执行一次 nginx -t/);
+  assert.equal(context.document.getElementById('certSearch').value, 'only-one-domain');
+});
+
+test('batch rollback details are shown as failure, including incomplete recovery', async () => {
+  const { context, state } = certActionFixture({ result: { code: 5001, data: {
+    operationId: 'batch', stats: { success: 0, skipped: 1, failed: 2 }, nginxCheck: 'failed', nginxOutput: 'cannot load certificate',
+    items: [
+      { fileName: 'a', result: 'failed', reason: 'Nginx 检测失败', rollback: 'restored' },
+      { fileName: 'b', result: 'failed', rollback: 'failed', rollbackError: 'permission denied' },
+      { fileName: 'c', result: 'skipped', reason: '证书尚未过期' },
+    ],
+  } } });
+  await context.deleteExpiredCerts();
+  assert.equal(state.alerts[0].type, 'error');
+  assert.equal(state.alerts[0].title, '操作未成功');
+  assert.match(state.alerts[0].message, /成功 0，跳过 1，失败 2/);
+  assert.match(state.alerts[0].message, /已恢复操作前状态/);
+  assert.match(state.alerts[0].message, /回滚失败：permission denied/);
+  assert.match(state.alerts[0].message, /cannot load certificate/);
+});
+
+test('restore confirmation shows the saved current destination and sends backup ID', async () => {
+  const { context, state } = certActionFixture();
+  await context.restoreLocalCert('backup-id');
+  assert.match(state.confirms[0].message, /恢复到：\/current\/certs/);
+  assert.match(state.confirms[0].message, /拒绝覆盖/);
+  assert.match(state.confirms[0].message, /不自动部署或重载/);
+  assert.deepEqual(JSON.parse(state.requests.at(-1).request.body), { backupId: 'backup-id' });
+});
+
+test('lost mutation response is not retried and directs the user to persistent records', async () => {
+  const { context, state } = certActionFixture();
+  const originalFetch = context.authenticatedFetch;
+  let posts = 0;
+  context.authenticatedFetch = (url, request) => {
+    if (!request) return originalFetch(url, request);
+    posts++;
+    throw new Error('network disconnected');
+  };
+  await context.deleteLocalCert('example.com');
+  assert.equal(posts, 1);
+  assert.match(state.alerts[0].message, /请求结果无法确认/);
+  assert.match(state.alerts[0].message, /证书操作记录/);
+  assert.equal(state.refreshes, 1);
+  assert.ok(state.buttons.every((button) => !button.disabled));
+});
+
+test('certificate reload retains filtering and expires a certificate with zero remaining days', async () => {
+  const { context, elements } = loadAdmin();
+  context.addLog = () => {};
+  const cert = { fileName: 'expired', domain: 'expired.example.com', remainingDays: 0, status: 'expired', notAfter: new Date().toISOString() };
+  context.authenticatedFetch = async () => ({ json: async () => ({ code: 0, autoRenewalExpireTimeAvailable: true, data: [cert, { ...cert, fileName: 'other', domain: 'other.example.com' }] }) });
+  context.document.getElementById('certSearch').value = 'expired';
+  await context.loadCertList();
+  const html = elements.get('certListContainer').innerHTML;
+  assert.match(html, /已过期/);
+  assert.doesNotMatch(html, /即将过期|other.example.com/);
+  assert.match(html, />下载<\/button>.*>删除<\/button>/);
+  assert.equal(elements.get('certSearch').value, 'expired');
+});
+
+test('certificate action attributes do not execute file names as JavaScript', () => {
+  const { context, elements } = loadAdmin();
+  context.renderCerts([{ fileName: 'bad\'"><img src=x onerror=alert(1)>', domain: 'example.com', remainingDays: 1, status: 'warning' }]);
+  const html = elements.get('certListContainer').innerHTML;
+  assert.doesNotMatch(html, /<img/);
+  assert.match(html, /data-file-name="bad&#39;&quot;&gt;&lt;img/);
+  assert.match(html, /deleteLocalCert\(this.dataset.fileName\)/);
+});
+
+test('operation records expose per-certificate restore and escape diagnostics', async () => {
+  const { context, elements } = loadAdmin();
+  context.authenticatedFetch = async () => ({ json: async () => ({ code: 0, data: {
+    page: 2, pageSize: 20, total: 41, items: [{
+      operationId: 'op', batchId: 'batch', time: new Date().toISOString(), type: 'delete_expired', phase: 'abnormal', sourceIp: '127.0.0.1',
+      nginxCheck: 'failed', nginxOutput: '<img src=x onerror=alert(1)>', stats: { success: 0, failed: 2 }, items: [
+        { fileName: 'a', result: 'failed', backupId: 'backup-a', recoverable: true },
+        { fileName: 'b', result: 'failed', backupId: 'backup-b', recoverable: false, restoreReason: '同名文件冲突' },
+      ],
+    }],
+  } }) });
+  await context.loadCertOperations(2);
+  const html = elements.get('certOperationsBody').innerHTML;
+  assert.match(html, /data-backup-id="backup-a"/);
+  assert.doesNotMatch(html, /data-backup-id="backup-b"/);
+  assert.doesNotMatch(html, /恢复状态|同名文件冲突/);
+  assert.match(html, /异常操作/);
+  assert.doesNotMatch(html, /<img/);
+  assert.equal(elements.get('certOperationsPageLabel').textContent, '2 / 3');
+  assert.equal(elements.get('certOperationsPrev').disabled, false);
+  assert.equal(elements.get('certOperationsNext').disabled, false);
+});
+
+test('deletion records hide restoration status and do not offer restore after completion', async () => {
+  const { context, elements } = loadAdmin();
+  context.authenticatedFetch = async () => ({ json: async () => ({ code: 0, data: {
+    page: 1, pageSize: 20, total: 1, items: [{
+      operationId: 'deleted-op', type: 'delete', phase: 'completed', success: true,
+      stats: { success: 1, skipped: 0, failed: 0 }, items: [
+        { fileName: 'aa.vk520.cc', result: 'success', backupId: 'backup-a', recoverable: false, restored: true, restoreReason: '已恢复' },
+      ],
+    }],
+  } }) });
+  await context.loadCertOperations(1);
+  const html = elements.get('certOperationsBody').innerHTML;
+  assert.match(html, /删除证书/);
+  assert.match(html, /aa\.vk520\.cc/);
+  assert.doesNotMatch(html, /恢复状态|已恢复|同名文件冲突|不可恢复|data-backup-id=|<h3>恢复证书/);
+  assert.equal(elements.get('certOperationsTotal').textContent, '共 1 条记录');
+});
+
 function loadAdmin() {
   const elements = new Map();
   const context = vm.createContext({

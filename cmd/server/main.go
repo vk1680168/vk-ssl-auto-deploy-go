@@ -68,6 +68,9 @@ func main() {
 
 	// 初始化服务
 	certService := service.NewCertService(cfg)
+	if err := certService.CertOperations().Reconcile(); err != nil {
+		log.Fatalf("[错误] 核对证书操作记录失败: %v", err)
+	}
 	scheduler := service.NewScheduler(certService)
 
 	// 启动定时任务

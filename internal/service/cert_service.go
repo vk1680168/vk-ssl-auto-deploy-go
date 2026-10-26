@@ -29,9 +29,10 @@ type certAPIClient interface {
 
 // CertService 证书服务
 type CertService struct {
-	config       *config.Config
-	apiClient    certAPIClient
-	nginxService *NginxService
+	config         *config.Config
+	apiClient      certAPIClient
+	nginxService   *NginxService
+	certOperations *CertOperationService
 
 	isRunning bool
 	mu        sync.Mutex
@@ -42,12 +43,14 @@ type CertService struct {
 
 // NewCertService 创建证书服务
 func NewCertService(cfg *config.Config) *CertService {
-	return &CertService{
+	s := &CertService{
 		config:       cfg,
 		apiClient:    client.NewWuyouAPIClient(cfg),
 		nginxService: NewNginxService(cfg),
 		lockFile:     ".cert-deploy.lock",
 	}
+	s.certOperations = newCertOperationService(cfg, s.nginxService)
+	return s
 }
 
 // GetNginxService 获取Nginx服务
@@ -483,6 +486,8 @@ func (s *CertService) GetLocalCertRemainingDays(fileName string) int {
 
 // GetLocalCerts 获取本地证书列表
 func (s *CertService) GetLocalCerts() ([]LocalCertInfo, error) {
+	nginxDeploymentMu.Lock()
+	defer nginxDeploymentMu.Unlock()
 	certDir := s.GetCertDir()
 
 	entries, err := os.ReadDir(certDir)

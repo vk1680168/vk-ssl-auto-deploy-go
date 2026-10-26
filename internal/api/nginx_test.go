@@ -49,7 +49,14 @@ func init() {
 		fmt.Print(string(data))
 	case "-V":
 		fmt.Print("nginx/1.24.0 built with OpenSSL 1.1.1")
-	case "-t", "-s reload":
+	case "-t":
+		if certPath := os.Getenv("VK_SSL_API_TEST_NGINX_CERT"); certPath != "" {
+			if _, err := os.Stat(certPath); err != nil {
+				fmt.Fprintln(os.Stderr, "nginx: cannot load certificate", certPath)
+				os.Exit(1)
+			}
+		}
+	case "-s reload":
 	default:
 		os.Exit(2)
 	}

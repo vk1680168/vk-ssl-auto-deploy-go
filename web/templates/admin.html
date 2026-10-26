@@ -473,6 +473,36 @@
         padding: 10px 20px;
       }
 
+      .cert-list-actions {
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+      }
+
+      .cert-list-secondary-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 10px;
+        margin-left: auto;
+      }
+
+      .cert-delete-button {
+        background: #dc3545;
+        color: #fff;
+        box-shadow: none;
+      }
+
+      .cert-delete-button:hover:not(:disabled) {
+        background: #c72c3b;
+        box-shadow: 0 4px 12px rgba(220, 53, 69, 0.18);
+      }
+
+      .cert-delete-button:disabled {
+        color: #fff;
+        opacity: 0.5;
+      }
+
       .operation-buttons {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -623,6 +653,170 @@
         background: rgba(255, 255, 255, 0.1);
         color: #fff;
         transform: none;
+      }
+
+      #certOperationsModal .cert-operations-dialog {
+        display: flex;
+        flex-direction: column;
+        width: calc(100% - 40px);
+        max-width: 920px;
+        max-height: 88vh;
+        padding: 0;
+        overflow: hidden;
+        background: #191e1b;
+        border-color: #35443b;
+      }
+
+      body.cert-operations-open { overflow: hidden; }
+
+      .cert-operations-header {
+        flex: none;
+        gap: 20px;
+        padding: 24px 28px;
+        margin: 0;
+        border-bottom: 1px solid #303a33;
+      }
+
+      .cert-operations-header .modal-title {
+        font-size: 22px;
+        color: #eaf5ed;
+      }
+
+      .cert-operations-subtitle {
+        margin-top: 7px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #94a69a;
+      }
+
+      #certOperationsModal .close-btn {
+        flex: 0 0 36px;
+        width: 36px;
+        height: 36px;
+        padding: 0;
+        font-size: 24px;
+        font-weight: 400;
+        line-height: 1;
+        color: #b5c4ba;
+        background: #252d28;
+        border: 1px solid #3a473f;
+        box-shadow: none;
+      }
+
+      #certOperationsModal .close-btn:hover {
+        color: #fff;
+        background: #354139;
+      }
+
+      .cert-operations-body {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 20px 28px;
+        scrollbar-width: thin;
+        scrollbar-color: #4a5d50 transparent;
+      }
+
+      .cert-operation-card {
+        flex: none;
+        padding: 18px 20px;
+        border: 1px solid #344038;
+        border-radius: 12px;
+        background: #202722;
+        overflow-wrap: anywhere;
+      }
+
+      .cert-operation-header,
+      .cert-operation-heading,
+      .cert-operation-stats,
+      .cert-operation-cert {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+
+      .cert-operation-header { justify-content: space-between; margin-bottom: 14px; }
+      .cert-operation-heading h3 { font-size: 16px; font-weight: 600; color: #edf5ef; }
+      .cert-operation-time { color: #9eafa3; font-size: 12px; font-variant-numeric: tabular-nums; }
+      .cert-operation-badge { padding: 4px 8px; border-radius: 6px; font-size: 12px; line-height: 1.2; color: #b6c5bb; background: #303a33; }
+      .cert-operation-badge.success { color: #6ce2a1; background: rgba(68, 200, 126, 0.12); }
+      .cert-operation-badge.failed { color: #ff9f9f; background: rgba(255, 100, 100, 0.12); }
+      .cert-operation-badge.warning { color: #e9c279; background: rgba(233, 194, 121, 0.12); }
+      .cert-operation-stats { gap: 8px; font-size: 12px; color: #a9b8ae; }
+      .cert-operation-stat { padding: 5px 9px; border-radius: 6px; background: #181f1a; }
+      .cert-operation-stat strong { margin-left: 6px; color: #e0ebe3; font-variant-numeric: tabular-nums; }
+      .cert-operation-stat.success strong { color: #6ce2a1; }
+      .cert-operation-stat.failed strong { color: #ff9f9f; }
+      .cert-operation-note { margin-top: 10px; font-size: 13px; line-height: 1.6; color: #a7b8ac; }
+      .cert-operation-notice { padding: 12px 14px; border: 1px solid #725735; border-radius: 8px; background: #332c20; color: #e9c279; font-size: 13px; line-height: 1.6; }
+      .cert-operation-card > .cert-operation-notice { margin-top: 12px; }
+      .cert-operation-items { margin-top: 14px; border-top: 1px solid #344038; }
+      .cert-operation-item { display: flex; align-items: center; gap: 16px; padding: 13px 0; border-bottom: 1px solid #303b33; }
+      .cert-operation-item:last-child { padding-bottom: 0; border-bottom: 0; }
+      .cert-operation-item-content { min-width: 0; flex: 1; }
+      .cert-operation-cert { font-size: 14px; color: #e0eae3; }
+      .cert-operation-cert strong { font-weight: 600; }
+      .cert-operation-item-note { margin-top: 6px; color: #9aac9f; font-size: 12px; line-height: 1.6; }
+      .cert-operation-item-note.error { color: #ffaaaa; }
+
+      #certOperationsModal .cert-operation-restore {
+        flex: none;
+        padding: 8px 16px;
+        border: 1px solid #367b55;
+        border-radius: 8px;
+        background: #253d2e;
+        color: #7ce8aa;
+        font-size: 13px;
+        line-height: 1.4;
+        box-shadow: none;
+      }
+
+      #certOperationsModal .cert-operation-restore:hover:not(:disabled) { background: #31563e; transform: none; }
+      #certOperationsModal .cert-operation-restore:disabled { opacity: 0.45; }
+      .cert-operation-details { margin-top: 14px; border-top: 1px solid #344038; padding-top: 12px; }
+      .cert-operation-details summary { width: fit-content; color: #a1b6a8; font-size: 12px; cursor: pointer; }
+      .cert-operation-details summary:hover { color: #d4e9db; }
+      .cert-operation-meta { display: grid; gap: 9px; margin-top: 14px; font-size: 12px; line-height: 1.6; }
+      .cert-operation-meta > div { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 12px; }
+      .cert-operation-meta dt { color: #8da293; }
+      .cert-operation-meta dd { color: #bccbc1; min-width: 0; }
+      .cert-operation-id { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+      .cert-operation-output { margin-top: 12px; padding: 12px; border-radius: 8px; background: #151c17; color: #bfcbc3; font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .cert-operations-footer { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 28px; border-top: 1px solid #303a33; }
+      .cert-operations-total { color: #91a397; font-size: 12px; }
+      .cert-operations-pagination { display: flex; align-items: center; gap: 12px; }
+      #certOperationsPageLabel { min-width: 44px; text-align: center; font-size: 13px; color: #b9c8be; font-variant-numeric: tabular-nums; }
+
+      #certOperationsModal .cert-page-button {
+        flex: none;
+        padding: 8px 12px;
+        background: #2c362f;
+        color: #cedbd2;
+        border: 1px solid #414f45;
+        font-size: 12px;
+        box-shadow: none;
+      }
+
+      #certOperationsModal .cert-page-button:hover:not(:disabled) { background: #3a473e; transform: none; }
+      #certOperationsModal .cert-page-button:disabled { color: #718176; background: #232b26; border-color: #303b33; }
+      #certOperationsModal button:focus-visible, .cert-operation-details summary:focus-visible { outline: 2px solid #69d398; outline-offset: 3px; }
+
+      @media (max-width: 600px) {
+        .cert-list-secondary-actions { width: 100%; justify-content: flex-start; margin-left: 0; }
+        .cert-list-actions button { padding: 9px 12px; font-size: 13px; }
+        #certOperationsModal .cert-operations-dialog { width: calc(100% - 24px); max-height: 92vh; }
+        .cert-operations-header { padding: 18px; gap: 12px; }
+        .cert-operations-header .modal-title { font-size: 20px; }
+        .cert-operations-body { padding: 14px; }
+        .cert-operation-card { padding: 15px; }
+        .cert-operation-item { gap: 10px; }
+        .cert-operations-footer { padding: 14px 18px; flex-wrap: wrap; }
+        .cert-operations-pagination { margin-left: auto; }
+        .cert-operation-meta > div { grid-template-columns: 68px minmax(0, 1fr); gap: 8px; }
       }
 
       .search-box {
@@ -1205,9 +1399,13 @@
           <div class="search-box">
             <input type="text" id="certSearch" placeholder="搜索证书域名..." />
           </div>
-          <div class="action-buttons">
-            <button class="btn-secondary" onclick="openDeployRecordsModal()">部署记录</button>
-            <button class="btn-secondary" onclick="loadCertList()">刷新证书列表</button>
+          <div class="action-buttons cert-list-actions">
+            <button class="cert-mutation cert-delete-button" onclick="deleteExpiredCerts()">删除过期证书</button>
+            <div class="cert-list-secondary-actions">
+              <button class="btn-secondary" onclick="openDeployRecordsModal()">部署记录</button>
+              <button class="btn-secondary" onclick="openCertOperations()">证书操作记录</button>
+              <button class="btn-secondary" onclick="loadCertList()">刷新证书列表</button>
+            </div>
           </div>
           <div id="certListContainer">
             <div class="loading">加载中...</div>
@@ -1274,6 +1472,27 @@
         </div>
         <div id="deployRecordsBody" style="max-height: 60vh; overflow-y: auto; padding: 16px">
           <div class="loading">加载中...</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="certOperationsModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="certOperationsTitle">
+      <div class="modal-content cert-operations-dialog">
+        <div class="modal-header cert-operations-header">
+          <div>
+            <h2 id="certOperationsTitle" class="modal-title">证书操作记录</h2>
+            <p class="cert-operations-subtitle">查看删除和清理记录，按需恢复证书备份</p>
+          </div>
+          <button type="button" class="close-btn" aria-label="关闭证书操作记录" onclick="closeCertOperations()">&times;</button>
+        </div>
+        <div id="certOperationsBody" class="cert-operations-body"></div>
+        <div class="cert-operations-footer">
+          <span id="certOperationsTotal" class="cert-operations-total"></span>
+          <div class="cert-operations-pagination" aria-label="操作记录分页">
+            <button id="certOperationsPrev" class="cert-page-button" onclick="loadCertOperations(certOperationsPage - 1)">上一页</button>
+            <span id="certOperationsPageLabel" aria-live="polite"></span>
+            <button id="certOperationsNext" class="cert-page-button" onclick="loadCertOperations(certOperationsPage + 1)">下一页</button>
+          </div>
         </div>
       </div>
     </div>
@@ -1387,6 +1606,9 @@
       let reconnectTimer = null;
       let scheduleInfoTimer = null;
       let allCerts = [];
+      let certMutationBusy = false;
+      let certOperationsPage = 1;
+      let certOperationsOpen = false;
       let autoRenewalExpireTimeAvailable = false;
       let serverTimeOffset = 0;
       let nextExecutionTime = null;
@@ -2051,7 +2273,7 @@
           if (result.code === 0) {
             allCerts = result.data || [];
             autoRenewalExpireTimeAvailable = result.autoRenewalExpireTimeAvailable === true;
-            renderCerts(allCerts);
+            filterCerts();
             addLog('证书列表加载完成，共 ' + allCerts.length + ' 个证书', 'success');
           } else {
             container.innerHTML = '<div class="empty-state">加载失败: ' + escapeHtml(result.msg) + '</div>';
@@ -2082,11 +2304,11 @@
         html += '<th>剩余天数</th>';
         html += '<th>自动续期截止时间</th>';
         html += '<th>状态</th>';
-        html += '<th style="width: 160px;">操作</th>';
+        html += '<th style="min-width: 220px;">操作</th>';
         html += '</tr></thead><tbody>';
 
         sortedCerts.forEach((cert) => {
-          const renewalBlocked = isAutoRenewalBlocked(cert.remainingDays, cert.auto_renewal_expire_time);
+          const renewalBlocked = cert.status !== 'expired' && isAutoRenewalBlocked(cert.remainingDays, cert.auto_renewal_expire_time);
           const statusClass = renewalBlocked ? 'status-expired' : cert.status === 'valid' ? 'status-valid' : cert.status === 'warning' ? 'status-warning' : 'status-expired';
           const statusText = renewalBlocked ? '即将过期' : cert.status === 'valid' ? '正常' : cert.status === 'warning' ? '即将过期' : '已过期';
 
@@ -2097,8 +2319,9 @@
           html += '<td>' + formatAutoRenewalExpireTime(cert.auto_renewal_expire_time) + '</td>';
           html += '<td><span class="status-badge ' + statusClass + '">' + statusText + '</span></td>';
           html += '<td>';
-          html += '<button onclick="openDeployModal(\'' + escapeHtml(cert.fileName) + '\')" style="padding: 6px 12px; font-size: 0.85em; margin-right: 4px;">部署</button>';
-          html += '<button onclick="downloadCert(\'' + escapeHtml(cert.fileName) + '\')" style="padding: 6px 12px; font-size: 0.85em;">下载</button>';
+          html += '<button data-file-name="' + escapeAttr(cert.fileName) + '" onclick="openDeployModal(this.dataset.fileName)" style="padding: 6px 12px; font-size: 0.85em; margin-right: 4px;">部署</button>';
+          html += '<button data-file-name="' + escapeAttr(cert.fileName) + '" onclick="downloadCert(this.dataset.fileName)" style="padding: 6px 12px; font-size: 0.85em;">下载</button>';
+          html += '<button class="cert-mutation cert-delete-button" data-file-name="' + escapeAttr(cert.fileName) + '" onclick="deleteLocalCert(this.dataset.fileName)" style="padding: 6px 12px; font-size: 0.85em; margin-left: 4px"' + (certMutationBusy ? ' disabled' : '') + '>删除</button>';
           html += '</td>';
           html += '</tr>';
         });
@@ -2200,7 +2423,7 @@
       }
 
       function filterCerts() {
-        const keyword = document.getElementById('certSearch').value.toLowerCase();
+        const keyword = (document.getElementById('certSearch').value || '').toLowerCase();
         if (!keyword) {
           renderCerts(allCerts);
           return;
@@ -2209,6 +2432,171 @@
         const filtered = allCerts.filter((cert) => cert.fileName.toLowerCase().includes(keyword) || cert.domain.toLowerCase().includes(keyword));
 
         renderCerts(filtered);
+      }
+
+      function setCertMutationBusy(value) {
+        certMutationBusy = value;
+        document.querySelectorAll('.cert-mutation').forEach((button) => { button.disabled = value; });
+      }
+
+      function certOperationDetails(operation) {
+        const stats = operation.stats || {};
+        const results = { success: '成功', skipped: '跳过', failed: '失败', pending: '处理中' };
+        const rollback = { restored: '已恢复操作前状态', failed: '回滚失败' };
+        const check = { passed: '通过', failed: '失败', skipped: '未配置，跳过检测', not_run: '未执行', not_applicable: '恢复操作不执行检测' };
+        const lines = ['操作 ID：' + operation.operationId,
+          '成功 ' + (stats.success || 0) + '，跳过 ' + (stats.skipped || 0) + '，失败 ' + (stats.failed || 0),
+          'Nginx 检测：' + (check[operation.nginxCheck] || operation.nginxCheck || '未执行')];
+        if (operation.message) lines.push(operation.message);
+        for (const item of operation.items || []) {
+          let line = item.fileName + '：' + (results[item.result] || item.result);
+          if (item.reason) line += '，' + item.reason;
+          if (item.rollback) line += '；' + (rollback[item.rollback] || item.rollback);
+          if (item.rollbackError) line += '：' + item.rollbackError;
+          if (item.missing?.length) line += '；原本缺少：' + item.missing.join('、');
+          lines.push(line);
+        }
+        if (operation.nginxOutput) lines.push('Nginx 输出：\n' + operation.nginxOutput);
+        return lines.join('\n');
+      }
+
+      function deleteLocalCert(fileName) { return runCertMutation('delete', fileName); }
+      function deleteExpiredCerts() { return runCertMutation('delete-expired'); }
+      function restoreLocalCert(backupId) { return runCertMutation('restore', backupId); }
+
+      async function runCertMutation(action, value) {
+        if (certMutationBusy) return;
+        setCertMutationBusy(true);
+        let submitted = false;
+        try {
+          // Fetch saved server settings, never use an unsaved configuration form.
+          const metadataResponse = await authenticatedFetch('/admin/api/cert/operations?page=1&pageSize=1');
+          const metadata = await metadataResponse.json();
+          if (metadata.code !== 0) throw new Error(metadata.msg);
+          if (metadata.data.certDirError) throw new Error(metadata.data.certDirError);
+          const restoring = action === 'restore';
+          let message;
+          if (restoring) {
+            message = '恢复到：' + metadata.data.certDir + '\n任何同名文件已存在时拒绝覆盖。中断操作仅补齐缺失文件，已有文件必须与备份一致。\n恢复保留原始内容，不自动部署或重载 Nginx。';
+          } else if (action === 'delete') {
+            message = '即将删除证书 ' + value + ' 的同名 .crt、.key、.pem 文件，是否确认删除？';
+          } else {
+            message = '将处理全部本地已过期证书，不受当前搜索条件影响。全部备份后整批删除，任一步失败将停止并恢复本批已删除文件。';
+            message += metadata.data.nginxConfigured
+              ? '\n删除后执行一次 nginx -t；检测失败会恢复本次删除的全部文件。不重载 Nginx。'
+              : '\n未配置 Nginx，本次删除不执行检测。';
+          }
+          if (!(await showConfirm(restoring ? '确认恢复证书' : '确认删除证书', message))) return;
+          submitted = true;
+          const body = restoring ? { backupId: value } : action === 'delete' ? { fileName: value } : {};
+          const response = await authenticatedFetch('/admin/api/cert/' + action, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+          });
+          const result = await response.json();
+          const details = result.data ? certOperationDetails(result.data) : result.msg;
+          addLog(details, result.code === 0 ? 'success' : 'error');
+          await showAlert(result.code === 0 ? '操作完成' : '操作未成功', details, result.code === 0 ? 'success' : 'error');
+        } catch (error) {
+          const message = error.message + (submitted ? '\n请求结果无法确认，请打开证书操作记录核对；不会自动重试。' : '\n操作尚未提交。');
+          addLog(message, 'error');
+          await showAlert('操作异常', message, 'error');
+        } finally {
+          try {
+            if (submitted) {
+              await loadCertList();
+              if (certOperationsOpen) await loadCertOperations(certOperationsPage);
+            }
+          } finally {
+            setCertMutationBusy(false);
+          }
+        }
+      }
+
+      async function openCertOperations() {
+        certOperationsOpen = true;
+        document.body.classList.add('cert-operations-open');
+        document.getElementById('certOperationsModal').classList.add('show');
+        await loadCertOperations(1);
+      }
+
+      function closeCertOperations() {
+        certOperationsOpen = false;
+        document.body.classList.remove('cert-operations-open');
+        document.getElementById('certOperationsModal').classList.remove('show');
+      }
+
+      function renderCertOperationRecord(operation) {
+        const kinds = { delete: '删除证书', delete_expired: '批量清理', restore: '恢复证书' };
+        const results = { success: operation.type === 'restore' ? '已恢复' : '已删除', skipped: '已跳过', failed: '失败', pending: '处理中' };
+        const checks = { passed: '检测通过', failed: '检测失败', skipped: '未配置，跳过检测', not_run: '未执行', not_applicable: '恢复操作不执行检测' };
+        const stats = operation.stats || {};
+        const count = (value) => Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0;
+        const abnormal = operation.phase === 'abnormal' || operation.phase === 'interrupted';
+        const failed = operation.success === false || count(stats.failed) > 0;
+        const status = abnormal ? 'warning' : failed ? 'failed' : 'success';
+        const statusText = abnormal ? '异常操作' : failed ? '未成功' : '已完成';
+        let html = '<article class="cert-operation-card"><div class="cert-operation-header"><div class="cert-operation-heading">';
+        html += '<h3>' + escapeHtml(kinds[operation.type] || '证书操作') + '</h3><span class="cert-operation-badge ' + status + '">' + statusText + '</span></div>';
+        html += '<time class="cert-operation-time" datetime="' + escapeAttr(String(operation.time || '')) + '">' + escapeHtml(operation.time ? formatDate(operation.time) : '时间未知') + '</time></div>';
+        html += '<div class="cert-operation-stats"><span class="cert-operation-stat success">成功<strong>' + count(stats.success) + '</strong></span>';
+        html += '<span class="cert-operation-stat">跳过<strong>' + count(stats.skipped) + '</strong></span>';
+        html += '<span class="cert-operation-stat' + (count(stats.failed) > 0 ? ' failed' : '') + '">失败<strong>' + count(stats.failed) + '</strong></span></div>';
+        if (operation.message) html += '<p class="cert-operation-note">' + escapeHtml(operation.message) + '</p>';
+        if (abnormal) html += '<div class="cert-operation-notice">操作未完整结束，请核对证书文件。</div>';
+        if (operation.items?.length) {
+          html += '<div class="cert-operation-items">';
+          for (const item of operation.items) {
+            const rolledBack = item.result === 'failed' && item.rollback === 'restored';
+            const itemStatus = item.rollback === 'failed' ? 'failed' : rolledBack || item.result === 'skipped' ? 'warning' : item.result === 'success' ? 'success' : item.result === 'failed' ? 'failed' : '';
+            const itemLabel = item.rollback === 'failed' ? '回滚失败' : rolledBack ? '已回滚' : results[item.result] || '结果未知';
+            html += '<div class="cert-operation-item"><div class="cert-operation-item-content"><div class="cert-operation-cert"><strong>' + escapeHtml(item.fileName || '未指定证书') + '</strong>';
+            html += '<span class="cert-operation-badge ' + itemStatus + '">' + itemLabel + '</span></div>';
+            if (item.reason) html += '<p class="cert-operation-item-note">' + escapeHtml(item.reason) + '</p>';
+            if (item.rollbackError) html += '<p class="cert-operation-item-note error">' + escapeHtml(item.rollbackError) + '</p>';
+            if (item.missing?.length) html += '<p class="cert-operation-item-note">原本缺少：' + escapeHtml(item.missing.join('、')) + '</p>';
+            html += '</div>';
+            if (item.recoverable) html += '<button type="button" class="cert-mutation cert-operation-restore" data-backup-id="' + escapeAttr(item.backupId) + '" aria-label="恢复 ' + escapeAttr(item.fileName || '证书') + '" onclick="restoreLocalCert(this.dataset.backupId)"' + (certMutationBusy ? ' disabled' : '') + '>恢复</button>';
+            html += '</div>';
+          }
+          html += '</div>';
+        }
+        html += '<details class="cert-operation-details"><summary>查看操作详情</summary><dl class="cert-operation-meta">';
+        for (const [label, value, className] of [
+          ['操作 ID', operation.operationId, 'cert-operation-id'], ['批次', operation.batchId, 'cert-operation-id'],
+          ['来源 IP', operation.sourceIp, ''], ['证书目录', operation.certDir, 'cert-operation-id'],
+          ['Nginx 检测', checks[operation.nginxCheck] || '未执行', ''],
+        ]) {
+          html += '<div><dt>' + label + '</dt><dd class="' + className + '">' + escapeHtml(String(value || '—')) + '</dd></div>';
+        }
+        html += '</dl>';
+        if (operation.nginxOutput) html += '<pre class="cert-operation-output">' + escapeHtml(operation.nginxOutput) + '</pre>';
+        return html + '</details></article>';
+      }
+
+      async function loadCertOperations(page = 1) {
+        const container = document.getElementById('certOperationsBody');
+        container.textContent = '加载中...';
+        try {
+          const response = await authenticatedFetch('/admin/api/cert/operations?page=' + Math.max(1, page) + '&pageSize=20');
+          const result = await response.json();
+          if (result.code !== 0) throw new Error(result.msg);
+          certOperationsPage = result.data.page;
+          let html = '';
+          if (result.data.certDirError) {
+            html += '<div role="alert" class="cert-operation-notice">' + escapeHtml(result.data.certDirError) + '。请先修正证书目录；历史记录仍可查询。</div>';
+          }
+          for (const operation of result.data.items) {
+            html += renderCertOperationRecord(operation);
+          }
+          container.innerHTML = html || '<div class="empty-state">暂无证书操作记录</div>';
+          const pages = Math.max(1, Math.ceil(result.data.total / result.data.pageSize));
+          document.getElementById('certOperationsTotal').textContent = '共 ' + result.data.total + ' 条记录';
+          document.getElementById('certOperationsPageLabel').textContent = certOperationsPage + ' / ' + pages;
+          document.getElementById('certOperationsPrev').disabled = certOperationsPage <= 1;
+          document.getElementById('certOperationsNext').disabled = certOperationsPage >= pages;
+        } catch (error) {
+          container.textContent = '加载失败：' + error.message;
+        }
       }
 
       async function executeUpdate() {

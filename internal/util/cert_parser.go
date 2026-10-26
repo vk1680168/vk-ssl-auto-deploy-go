@@ -282,12 +282,20 @@ func GetCertStatus(remainingDays int) string {
 
 // ParseCertificateInfo 解析证书并返回证书信息
 func ParseCertificateInfo(certPEM string, fileName string) (*CertInfo, error) {
+	return parseCertificateInfoAt(certPEM, fileName, time.Now())
+}
+
+func parseCertificateInfoAt(certPEM string, fileName string, now time.Time) (*CertInfo, error) {
 	cert, err := ParseCertificate(certPEM)
 	if err != nil {
 		return nil, err
 	}
 
-	remainingDays := GetCertRemainingDays(cert)
+	remainingDays := int(cert.NotAfter.Sub(now).Hours() / 24)
+	status := GetCertStatus(remainingDays)
+	if !cert.NotAfter.After(now) {
+		status = "expired"
+	}
 	domains := ExtractDomains(cert)
 
 	info := &CertInfo{
@@ -298,7 +306,7 @@ func ParseCertificateInfo(certPEM string, fileName string) (*CertInfo, error) {
 		NotBefore:     cert.NotBefore,
 		NotAfter:      cert.NotAfter,
 		RemainingDays: remainingDays,
-		Status:        GetCertStatus(remainingDays),
+		Status:        status,
 	}
 
 	return info, nil
