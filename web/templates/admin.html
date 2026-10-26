@@ -1400,7 +1400,7 @@
             <input type="text" id="certSearch" placeholder="搜索证书域名..." />
           </div>
           <div class="action-buttons cert-list-actions">
-            <button class="cert-mutation cert-delete-button" onclick="deleteExpiredCerts()">删除过期证书</button>
+            <button id="deleteExpiredCertsBtn" class="cert-mutation cert-delete-button" onclick="deleteExpiredCerts()" hidden>删除过期证书</button>
             <div class="cert-list-secondary-actions">
               <button class="btn-secondary" onclick="openDeployRecordsModal()">部署记录</button>
               <button class="btn-secondary" onclick="openCertOperations()">证书操作记录</button>
@@ -2264,6 +2264,8 @@
 
       async function loadCertList() {
         const container = document.getElementById('certListContainer');
+        const deleteExpiredButton = document.getElementById('deleteExpiredCertsBtn');
+        deleteExpiredButton.hidden = true;
         container.innerHTML = '<div class="loading">加载中...</div>';
 
         try {
@@ -2272,6 +2274,7 @@
 
           if (result.code === 0) {
             allCerts = result.data || [];
+            deleteExpiredButton.hidden = !allCerts.some((cert) => cert.status === 'expired');
             autoRenewalExpireTimeAvailable = result.autoRenewalExpireTimeAvailable === true;
             filterCerts();
             addLog('证书列表加载完成，共 ' + allCerts.length + ' 个证书', 'success');
