@@ -132,3 +132,22 @@ func TestReadCertFilesChecksCertificateIdentityAndAllowsExpired(t *testing.T) {
 		})
 	}
 }
+
+func TestPrepareCertDownloadKeepsExistingFileNameCompatibility(t *testing.T) {
+	s := taskService(t, &taskAPI{})
+	cert, key := testCertPEM(t, time.Time{}, "example.com")
+	fileName := " manual.example.com"
+	if err := s.SaveCertFiles(fileName, []string{"example.com"}, cert, key, CertSaveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	files, token, err := s.PrepareCertDownload(fileName)
+	if err != nil || len(files) != 3 || token != "" {
+		t.Fatalf("existing valid file group can no longer be downloaded: %v", err)
+	}
+	if err := os.Remove(filepath.Join(s.GetCertDir(), fileName+".key")); err != nil {
+		t.Fatal(err)
+	}
+	if _, token, err := s.PrepareCertDownload(fileName); err == nil || token != "" {
+		t.Fatalf("ineligible file name was allowed to trigger automatic replacement: %v", err)
+	}
+}

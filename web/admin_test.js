@@ -342,6 +342,101 @@ function downloadFixture(chunks, total, fail = false) {
   };
 }
 
+function certDownloadFixture(responses) {
+  const { context } = loadAdmin();
+  const state = { requests: [], alerts: [], logs: [], downloads: 0, refreshes: 0, authPrompts: 0 };
+  context.getStoredPassword = () => 'secret';
+  context.clearPassword = () => {};
+  context.showPasswordModal = () => { state.authPrompts++; };
+  context.addLog = (message, type) => { state.logs.push({ message, type }); };
+  context.showAlert = (title, message) => { state.alerts.push({ title, message }); };
+  context.loadCertList = async () => { state.refreshes++; };
+  context.Blob = Blob;
+  context.window.URL = { createObjectURL: () => 'blob:certificate', revokeObjectURL() {} };
+  context.document.body = { appendChild() {}, removeChild() {} };
+  context.document.createElement = () => ({ click() { state.downloads++; } });
+  context.fetch = async (url, request) => {
+    state.requests.push({ url, request });
+    const response = responses.shift();
+    if (response instanceof Error) throw response;
+    assert.ok(response, 'unexpected retry');
+    return response;
+  };
+  return { context, state };
+}
+
+function certDownloadFailure(status = 400, repairable = true, msg = '证书文件不完整或无法读取: example.com.key', repairToken = 'initial-file-state') {
+  return { ok: false, status, json: async () => ({ repairable, msg, repairToken }) };
+}
+
+test('certificate download repairs the target once and saves the returned ZIP', async () => {
+  const { context, state } = certDownloadFixture([
+    certDownloadFailure(),
+    { ...downloadFixture([[1, 2]], 2), ok: true, status: 200 },
+  ]);
+  await context.downloadCert('example.com');
+  assert.deepEqual(state.requests.map(({ request }) => request.method), ['GET', 'POST']);
+  assert.ok(state.requests.every(({ url, request }) => url === '/admin/api/cert/download/example.com' && request.headers['X-Password'] === 'secret'));
+  assert.equal(state.requests[0].request.headers['X-Cert-Repair-Token'], undefined);
+  assert.equal(state.requests[1].request.headers['X-Cert-Repair-Token'], 'initial-file-state');
+  assert.equal(state.downloads, 1);
+  assert.equal(state.refreshes, 1);
+  assert.equal(state.alerts.length, 0);
+  assert.ok(state.logs.some(({ message }) => message.includes('重新拉取')));
+});
+
+test('healthy certificate downloads without repair or refreshing the list', async () => {
+  const { context, state } = certDownloadFixture([{ ...downloadFixture([[1]], 1), ok: true, status: 200 }]);
+  await context.downloadCert('example.com');
+  assert.equal(state.requests.length, 1);
+  assert.equal(state.downloads, 1);
+  assert.equal(state.refreshes, 0);
+});
+
+test('repair failure is reported without further retry, even if marked repairable', async () => {
+  const { context, state } = certDownloadFixture([certDownloadFailure(), certDownloadFailure(400, true, '自动重新拉取失败: 远端未找到对应证书')]);
+  await context.downloadCert('example.com');
+  assert.equal(state.requests.length, 2);
+  assert.equal(state.downloads, 0);
+  assert.equal(state.alerts.length, 1);
+  assert.match(state.alerts[0].message, /远端未找到/);
+});
+
+for (const scenario of [
+  { name: 'unauthorized', responses: [certDownloadFailure(401)], authPrompts: 1 },
+  { name: 'server failure', responses: [certDownloadFailure(500, false)] },
+  { name: 'network failure', responses: [new Error('network failed')] },
+  { name: 'truncated ZIP', responses: [{ ...downloadFixture([[1]], 2), ok: true, status: 200 }] },
+  { name: 'unauthorized repair', responses: [certDownloadFailure(), certDownloadFailure(401)], authPrompts: 1 },
+  { name: 'missing repair state', responses: [certDownloadFailure(400, true, 'missing state', '')] },
+  { name: 'changed repair state', responses: [certDownloadFailure(), certDownloadFailure(409, false, '证书文件或保存目录已变更')] },
+]) {
+  test('certificate download does not repair unrelated failure: ' + scenario.name, async () => {
+    const expectedRequests = scenario.responses.length;
+    const { context, state } = certDownloadFixture([...scenario.responses]);
+    await context.downloadCert('example.com');
+    assert.equal(state.requests.length, expectedRequests);
+    assert.equal(state.downloads, 0);
+    assert.equal(state.authPrompts, scenario.authPrompts || 0);
+  });
+}
+
+test('pending certificate download prevents duplicate requests and releases its guard after failure', async () => {
+  const { context, state } = certDownloadFixture([certDownloadFailure(500, false)]);
+  const fetch = context.fetch;
+  let resolve;
+  context.fetch = () => new Promise((done) => { resolve = done; });
+  const first = context.downloadCert('example.com');
+  const pendingResolve = resolve;
+  await context.downloadCert('example.com');
+  assert.equal(resolve, pendingResolve);
+  resolve(certDownloadFailure(500, false));
+  await first;
+  context.fetch = fetch;
+  await context.downloadCert('example.com');
+  assert.equal(state.requests.length, 1);
+});
+
 test('ZIP download reports real bytes and completes after the stream', async () => {
   const { context } = loadAdmin();
   context.Blob = Blob;

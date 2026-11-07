@@ -2368,27 +2368,41 @@
         }
       }
 
+      const pendingCertDownloads = new Set();
+
       async function downloadCert(fileName) {
+        if (pendingCertDownloads.has(fileName)) return;
+        pendingCertDownloads.add(fileName);
         try {
           addLog('开始下载证书: ' + fileName, 'info');
 
           const password = getStoredPassword();
-          const response = await fetch('/admin/api/cert/download/' + encodeURIComponent(fileName), {
-            method: 'GET',
-            headers: {
-              'X-Password': password,
-            },
-          });
-
-          if (response.status === 401) {
-            clearPassword();
-            showPasswordModal();
-            addLog('口令验证失败，请重新输入', 'error');
-            return;
-          }
-
-          if (!response.ok) {
+          let response;
+          let repaired = false;
+          let repairToken = '';
+          for (const method of ['GET', 'POST']) {
+            const headers = { 'X-Password': password };
+            if (method === 'POST') headers['X-Cert-Repair-Token'] = repairToken;
+            response = await fetch('/admin/api/cert/download/' + encodeURIComponent(fileName), {
+              method,
+              headers,
+            });
+            if (response.status === 401) {
+              clearPassword();
+              showPasswordModal();
+              addLog('口令验证失败，请重新输入', 'error');
+              return;
+            }
+            if (response.ok) {
+              repaired = method === 'POST';
+              break;
+            }
             const result = await response.json();
+            if (method === 'GET' && result.repairable === true && typeof result.repairToken === 'string' && result.repairToken) {
+              repairToken = result.repairToken;
+              addLog('证书文件异常，正在重新拉取并替换后下载: ' + fileName, 'warning');
+              continue;
+            }
             throw new Error(result.msg || '下载失败');
           }
 
@@ -2419,9 +2433,12 @@
           document.body.removeChild(a);
 
           addLog('证书下载成功: ' + fileName, 'success');
+          if (repaired) await loadCertList();
         } catch (error) {
           addLog('证书下载失败: ' + error.message, 'error');
           showAlert('下载失败', error.message, 'error');
+        } finally {
+          pendingCertDownloads.delete(fileName);
         }
       }
 

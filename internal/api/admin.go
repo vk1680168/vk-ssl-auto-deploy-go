@@ -109,7 +109,7 @@ func (s *Server) DetectNginx(c *gin.Context) {
 	}
 }
 
-// DownloadCert 下载证书文件（ZIP格式）
+// DownloadCert 下载证书文件（ZIP格式）；POST 允许先修复无法读取的本地文件组。
 func (s *Server) DownloadCert(c *gin.Context) {
 	fileName := c.Param("fileName")
 	if fileName == "" {
@@ -130,13 +130,24 @@ func (s *Server) DownloadCert(c *gin.Context) {
 	}
 
 	// 与保存操作同步读取，后续压缩只使用这份已校验的内存快照。
-	files, err := s.certService.ReadCertFiles(fileName)
+	var files []service.CertFile
+	var err error
+	var repairToken string
+	repair := c.Request.Method == http.MethodPost
+	if repair {
+		files, err = s.certService.RepairCertFiles(fileName, c.GetHeader("X-Cert-Repair-Token"))
+	} else {
+		files, repairToken, err = s.certService.PrepareCertDownload(fileName)
+	}
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, service.ErrCertNotFound) {
 			status = http.StatusNotFound
 		}
-		c.JSON(status, gin.H{"code": status, "msg": err.Error()})
+		if errors.Is(err, service.ErrCertRepairConflict) {
+			status = http.StatusConflict
+		}
+		c.JSON(status, gin.H{"code": status, "msg": err.Error(), "repairable": repairToken != "", "repairToken": repairToken})
 		return
 	}
 

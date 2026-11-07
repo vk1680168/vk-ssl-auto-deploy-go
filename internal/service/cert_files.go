@@ -21,13 +21,17 @@ type CertFile struct {
 // ReadCertFiles 与保存操作共用锁，读取并校验完整文件组后返回内存快照。
 // 下载允许导出过期证书，因此这里只校验配对及证书链一致性。
 func (s *CertService) ReadCertFiles(fileName string) ([]CertFile, error) {
+	nginxDeploymentMu.Lock()
+	defer nginxDeploymentMu.Unlock()
+	return readCertFilesLocked(s.GetCertDir(), fileName)
+}
+
+// readCertFilesLocked 的调用方必须持有 nginxDeploymentMu。
+func readCertFilesLocked(certDir, fileName string) ([]CertFile, error) {
 	if fileName == "" || strings.Contains(fileName, "..") || strings.ContainsAny(fileName, "/\\") {
 		return nil, fmt.Errorf("非法证书文件名")
 	}
-	nginxDeploymentMu.Lock()
-	defer nginxDeploymentMu.Unlock()
 
-	certDir := s.GetCertDir()
 	files := make([]CertFile, 0, 3)
 	for _, ext := range []string{".crt", ".key", ".pem"} {
 		name := fileName + ext

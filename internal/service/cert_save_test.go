@@ -100,6 +100,19 @@ func assertSavedPair(t *testing.T, dir, name, certPEM, keyPEM string) {
 	}
 }
 
+func TestSaveCertFilesRejectOlderKeepsSameNameCRTBaseline(t *testing.T) {
+	s := taskService(t, &taskAPI{})
+	cert, key := testCertPEM(t, time.Now().Add(90*24*time.Hour), "*.example.com")
+	if err := s.SaveCertFiles("example.com", []string{"*.example.com"}, cert, key, CertSaveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	olderCert, olderKey := testCertPEM(t, time.Now().Add(30*24*time.Hour), "example.com")
+	if err := s.SaveCertFiles("example.com", []string{"example.com"}, olderCert, olderKey, CertSaveOptions{RejectOlder: true}); err == nil {
+		t.Fatal("changed domain set bypassed the existing CRT downgrade protection")
+	}
+	assertSavedPair(t, s.GetCertDir(), "example.com", cert, key)
+}
+
 func TestCertTaskRejectsCertificateForAnotherDomain(t *testing.T) {
 	resp := downloadFor(t, "a", "b")
 	resp.Data.Certs[1].CertData = resp.Data.Certs[0].CertData // ID b 返回了 a 的证书

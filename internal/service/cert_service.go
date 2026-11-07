@@ -36,6 +36,7 @@ type CertService struct {
 
 	isRunning bool
 	mu        sync.Mutex
+	repairMu  sync.Mutex // 串行修复下载，等待中的请求复用已修复的文件
 	lockFile  string
 	tasks     map[string]*CertTask
 	taskOrder []string
@@ -331,14 +332,9 @@ func dedupeRemoteCerts(certs []client.CertItem) []client.CertItem {
 	index := make(map[string]int, len(certs))
 	result := make([]client.CertItem, 0, len(certs))
 	for _, cert := range certs {
-		names := make([]string, 0, len(cert.Domains))
-		for _, d := range cert.Domains {
-			names = append(names, normalizeCertDomain(d))
-		}
-		sort.Strings(names)
-		key := strings.Join(names, ",")
+		key := certDomainKey(cert.Domains)
 		if i, exists := index[key]; exists {
-			if cert.ExpireTime > result[i].ExpireTime {
+			if remoteTimestamp(cert.ExpireTime).After(remoteTimestamp(result[i].ExpireTime)) {
 				result[i] = cert
 			}
 			continue
@@ -347,6 +343,15 @@ func dedupeRemoteCerts(certs []client.CertItem) []client.CertItem {
 		result = append(result, cert)
 	}
 	return result
+}
+
+func certDomainKey(domains []string) string {
+	names := make([]string, 0, len(domains))
+	for _, domain := range domains {
+		names = append(names, normalizeCertDomain(domain))
+	}
+	sort.Strings(names)
+	return strings.Join(names, ",")
 }
 
 // CertSaveOptions 保存证书时的额外校验。
@@ -362,6 +367,11 @@ const remoteExpireTolerance = 24 * time.Hour
 func (s *CertService) SaveCertFiles(fileName string, domains []string, certContent, keyContent string, opts CertSaveOptions) error {
 	nginxDeploymentMu.Lock()
 	defer nginxDeploymentMu.Unlock()
+	return saveCertFilesLocked(s.GetCertDir(), fileName, domains, certContent, keyContent, opts)
+}
+
+// saveCertFilesLocked 的调用方必须持有 nginxDeploymentMu。
+func saveCertFilesLocked(certDir, fileName string, domains []string, certContent, keyContent string, opts CertSaveOptions) error {
 	if fileName == "" || strings.Contains(fileName, "..") || strings.ContainsAny(fileName, "/\\") {
 		return fmt.Errorf("非法证书文件名")
 	}
@@ -373,16 +383,30 @@ func (s *CertService) SaveCertFiles(fileName string, domains []string, certConte
 		return fmt.Errorf("下载的证书到期时间（%s）早于远端记录（%s），已拒绝保存",
 			leaf.NotAfter.Format(time.RFC3339), opts.ExpectedNotAfter.Format(time.RFC3339))
 	}
-	certDir := s.GetCertDir()
-
 	// 确保目录存在
 	if err := os.MkdirAll(certDir, 0755); err != nil {
 		return err
 	}
 
 	if opts.RejectOlder {
-		if data, err := os.ReadFile(filepath.Join(certDir, fileName+".crt")); err == nil {
-			if local, err := util.ParseCertificate(string(data)); err == nil && leaf.NotAfter.Before(local.NotAfter) {
+		// 保留同名 CRT 的原有版本基准，并检查相关 PEM，避免旧 CRT 掩盖较新的 PEM。
+		for _, ext := range []string{".crt", ".pem"} {
+			data, err := os.ReadFile(filepath.Join(certDir, fileName+ext))
+			if err != nil {
+				continue
+			}
+			local, err := util.ParseCertificate(string(data))
+			if err != nil {
+				continue
+			}
+			related := ext == ".crt"
+			for _, domain := range domains {
+				if certCoversDomain(local, domain) {
+					related = true
+					break
+				}
+			}
+			if related && leaf.NotAfter.Before(local.NotAfter) {
 				return fmt.Errorf("下载的证书（%s 到期）早于本地证书（%s 到期），已拒绝覆盖",
 					leaf.NotAfter.Format(time.RFC3339), local.NotAfter.Format(time.RFC3339))
 			}
@@ -449,15 +473,19 @@ func writeTempFile(dir, base, content string, perm os.FileMode) (string, error) 
 		return "", err
 	}
 	name := f.Name()
-	_, err = f.WriteString(content)
+	// 私钥在写入任何内容之前收紧访问权限，避免 Windows 继承目录的公共读取权限。
+	err = f.Chmod(perm)
+	if err == nil && perm.Perm()&0077 == 0 {
+		err = protectPrivateCertPath(name, false)
+	}
+	if err == nil {
+		_, err = f.WriteString(content)
+	}
 	if syncErr := f.Sync(); err == nil {
 		err = syncErr
 	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
-	}
-	if err == nil {
-		err = os.Chmod(name, perm)
 	}
 	if err != nil {
 		os.Remove(name)
