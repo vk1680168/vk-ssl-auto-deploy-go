@@ -101,7 +101,15 @@ class InstallerTest(unittest.TestCase):
                         return
                     self.wfile.write(data[: len(data) // 2])
                     self.wfile.flush()
-                    time.sleep(1.4)
+                    if owner.mode == "progress":
+                        # Allow a full polling cycle even when Bash starts slowly.
+                        deadline = time.monotonic() + 6
+                        while time.monotonic() < deadline:
+                            if 0 < owner.state()["percent"] < 100:
+                                break
+                            time.sleep(0.1)
+                    else:
+                        time.sleep(1.4)
                     self.wfile.write(data[len(data) // 2 :])
                 else:
                     self.wfile.write(data)
@@ -172,7 +180,34 @@ esac
     def state(self):
         return json.loads((self.root / "state.json").read_text(encoding="utf-8"))
 
+    def test_default_github_update_urls(self):
+        self.old_install()
+        for key in ("VK_SSL_INSTALL_SCRIPT_URL", "VK_SSL_PACKAGE_JSON_URL", "VK_SSL_RELEASE_BASE"):
+            del self.env[key]
+        # Record the actual default URLs, routing all downloads to the local fixture.
+        self.env["VK_TEST_SERVER"] = self.base
+        self.env["VK_TEST_CURL"] = REAL_CURL
+        self.write_tool("curl", r'''args=()
+for arg in "$@"; do
+  case "$arg" in
+    http*)
+      echo "$arg" >> "$VK_TEST_ROOT/urls"
+      arg="$VK_TEST_SERVER/${arg##*/}" ;;
+  esac
+  args+=("$arg")
+done
+exec "$VK_TEST_CURL" "${args[@]}"
+''')
+        result = self.run_installer(update=True, piped=True)
+        self.assertEqual(result.returncode, 0, result.text)
+        self.assertEqual((self.root / "urls").read_text().splitlines(), [
+            "https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/install.sh",
+            "https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/package.json",
+            "https://github.com/vk1680168/vk-ssl-auto-deploy-go/releases/download/9.9.9/vk-ssl-auto-deploy-linux-amd64",
+        ])
+
     def test_install_redirect_and_percentage(self):
+        self.mode = "progress"
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.text)
         self.assertRegex(result.text, r"\b[1-9][0-9]?%")
