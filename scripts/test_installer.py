@@ -71,9 +71,9 @@ class InstallerTest(unittest.TestCase):
 
             def do_GET(self):
                 owner.requests.append(self.path)
-                if self.path == "/package.json":
+                if self.path in ("/package.json", "/vk-ssl/package.json"):
                     data = json.dumps({"version": owner.version}).encode()
-                elif self.path == "/install.sh":
+                elif self.path in ("/install.sh", "/vk-ssl/install.sh"):
                     data = (REPO / "install.sh").read_bytes()
                 elif self.path.endswith("/vk-ssl-auto-deploy-linux-amd64"):
                     self.send_response(302)
@@ -130,6 +130,7 @@ class InstallerTest(unittest.TestCase):
                         VK_SSL_UPDATE_TASK_ID="fixture-task", NO_COLOR="1")
         self.env.pop("VK_SSL_LOCK_HELD", None)
         self.env.pop("VK_SSL_TARGET_VERSION", None)
+        self.env.pop("VK_SSL_DOWNLOAD_BASE", None)
         self.write_tool("id", 'echo 0\n')
         self.write_tool("uname", 'if [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi\n')
         self.write_tool("flock", '[ "${VK_TEST_LOCK_BUSY:-0}" != 1 ]\n')
@@ -180,10 +181,25 @@ esac
     def state(self):
         return json.loads((self.root / "state.json").read_text(encoding="utf-8"))
 
-    def test_default_github_update_urls(self):
-        self.old_install()
+    def use_default_urls(self):
         for key in ("VK_SSL_INSTALL_SCRIPT_URL", "VK_SSL_PACKAGE_JSON_URL", "VK_SSL_RELEASE_BASE"):
             del self.env[key]
+
+    def test_self_hosted_update(self):
+        self.use_default_urls()
+        self.env["VK_SSL_DOWNLOAD_BASE"] = self.base + "/vk-ssl/"
+        self.old_install()
+        result = self.run_installer(update=True, piped=True)
+        self.assertEqual(result.returncode, 0, result.text)
+        self.assertEqual(self.requests, ["/vk-ssl/install.sh", "/vk-ssl/package.json",
+                                        "/vk-ssl/releases/9.9.9/vk-ssl-auto-deploy-linux-amd64", "/binary"])
+        source = self.root / "service.d" / "vk-ssl-download.conf"
+        self.assertIn(f'Environment="VK_SSL_DOWNLOAD_BASE={self.base}/vk-ssl"', source.read_text())
+        self.assertEqual((self.root / "service").read_text(), "custom unit with custom port")
+
+    def test_default_download_urls(self):
+        self.old_install()
+        self.use_default_urls()
         # Record the actual default URLs, routing all downloads to the local fixture.
         self.env["VK_TEST_SERVER"] = self.base
         self.env["VK_TEST_CURL"] = REAL_CURL
@@ -201,9 +217,9 @@ exec "$VK_TEST_CURL" "${args[@]}"
         result = self.run_installer(update=True, piped=True)
         self.assertEqual(result.returncode, 0, result.text)
         self.assertEqual((self.root / "urls").read_text().splitlines(), [
-            "https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/install.sh",
-            "https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/package.json",
-            "https://github.com/vk1680168/vk-ssl-auto-deploy-go/releases/download/9.9.9/vk-ssl-auto-deploy-linux-amd64",
+            "https://gitee.vk168.top/install.sh",
+            "https://gitee.vk168.top/package.json",
+            "https://gitee.vk168.top/releases/9.9.9/vk-ssl-auto-deploy-linux-amd64",
         ])
 
     def test_install_redirect_and_percentage(self):
@@ -309,9 +325,14 @@ exec "$VK_TEST_CURL" "${args[@]}"
 
     def test_health_failure_rolls_back(self):
         old = self.old_install()
+        source = self.root / "service.d" / "vk-ssl-download.conf"
+        source.parent.mkdir()
+        source.write_text("previous source")
+        self.env["VK_SSL_DOWNLOAD_BASE"] = self.base + "/vk-ssl"
         self.env["VK_TEST_HEALTH_FAIL"] = "1"
         result = self.run_installer()
         self.assertNotEqual(result.returncode, 0, result.text)
+        self.assertEqual(source.read_text(), "previous source")
         self.assertEqual(old.read_bytes(), self.old_binary)
         self.assertIn("已恢复旧程序", self.state()["message"])
         self.assertFalse((self.root / "vk-ssl").exists())

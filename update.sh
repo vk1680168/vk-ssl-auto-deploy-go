@@ -2,7 +2,9 @@
 set -Eeuo pipefail
 # Keep the public update.sh entrypoint and reuse the installer's progress,
 # validation, lock, replacement and rollback implementation.
-INSTALL_SCRIPT_URL="${VK_SSL_INSTALL_SCRIPT_URL:-https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/install.sh}"
+DEFAULT_DOWNLOAD_BASE='https://gitee.vk168.top'
+export VK_SSL_DOWNLOAD_BASE="${VK_SSL_DOWNLOAD_BASE:-$DEFAULT_DOWNLOAD_BASE}"
+INSTALL_SCRIPT_URL="${VK_SSL_INSTALL_SCRIPT_URL:-${VK_SSL_DOWNLOAD_BASE%/}/install.sh}"
 STATE_PATH="${VK_SSL_STATE_PATH:-/tmp/vk-ssl-auto-deploy-update.state.json}"
 LOCK_PATH="${VK_SSL_LOCK_PATH:-/run/lock/vk-ssl-auto-deploy-update.lock}"
 BIN_PATH="${VK_SSL_INSTALL_DIR:-/vk-ssl}/vk-ssl-auto-deploy"

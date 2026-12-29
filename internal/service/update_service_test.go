@@ -52,6 +52,30 @@ func TestAutoUpdateMinimumVersion(t *testing.T) {
 	}
 }
 
+func TestSelfHostedUpdate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/vk-ssl/package.json" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		fmt.Fprint(w, `{"version":"3.1.4"}`)
+	}))
+	defer srv.Close()
+	base := srv.URL + "/vk-ssl"
+	t.Setenv("VK_SSL_DOWNLOAD_BASE", base+"/")
+	s := NewUpdateService("3.1.3")
+	check, err := s.Check(context.Background())
+	if err != nil || !check.HasUpdate || check.SourceURL != base+"/package.json" {
+		t.Fatalf("check: %+v, %v", check, err)
+	}
+	args, err := s.updateEnvironment("job", check.LatestVersion, "http://localhost", "config.json")
+	if err != nil || !strings.Contains(strings.Join(args, "\n"), "--setenv=VK_SSL_DOWNLOAD_BASE="+base+"\n") {
+		t.Fatalf("update environment: %v, %v", args, err)
+	}
+	if s.UpdateCommand() != "curl -fsSL '"+base+"'/update.sh | VK_SSL_DOWNLOAD_BASE='"+base+"' bash" {
+		t.Fatal(s.UpdateCommand())
+	}
+}
+
 func TestSupportedVersionStillChecksForUpdates(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -162,7 +186,7 @@ func TestUpdateEnvironmentConfigSurvivesDifferentWorkingDirectory(t *testing.T) 
 		t.Fatal(err)
 	}
 	for _, input := range []string{path, relative, "." + string(filepath.Separator) + relative} {
-		args, err := updateEnvironment("job", "3.1.0", "http://127.0.0.1:18001", input)
+		args, err := NewUpdateService("3.0.0").updateEnvironment("job", "3.1.0", "http://127.0.0.1:18001", input)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +206,7 @@ func TestUpdateEnvironmentConfigSurvivesDifferentWorkingDirectory(t *testing.T) 
 			t.Fatalf("worker: %v: %s", err, output)
 		}
 	}
-	if _, err := updateEnvironment("job", "3.1.0", "", ""); err == nil {
+	if _, err := NewUpdateService("3.0.0").updateEnvironment("job", "3.1.0", "", ""); err == nil {
 		t.Fatal("accepted empty config path")
 	}
 }

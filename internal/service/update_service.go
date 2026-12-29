@@ -19,13 +19,10 @@ import (
 	"vk-ssl-auto-deploy-go/internal/util"
 )
 
-const (
-	repositoryRawURL         = "https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/"
-	DefaultPackageJSONURL    = repositoryRawURL + "package.json"
-	updateScriptURL          = repositoryRawURL + "update.sh"
-	DefaultUpdateCommand     = "curl -fsSL " + updateScriptURL + " | bash"
-	MinimumAutoUpdateVersion = "3.0.0"
-)
+// build:download embeds the same base URL in the server and both scripts.
+var defaultDownloadBase = "https://gitee.vk168.top"
+
+const MinimumAutoUpdateVersion = "3.0.0"
 
 type UpdateCheckResult struct {
 	CurrentVersion    string    `json:"currentVersion"`
@@ -69,6 +66,7 @@ func (s *UpdateService) ReinstallMessage() string {
 
 type UpdateService struct {
 	currentVersion string
+	downloadBase   string
 	packageJSONURL string
 
 	mu          sync.Mutex
@@ -80,10 +78,23 @@ type UpdateService struct {
 }
 
 func NewUpdateService(currentVersion string) *UpdateService {
+	base := strings.TrimRight(strings.TrimSpace(os.Getenv("VK_SSL_DOWNLOAD_BASE")), "/")
+	if base == "" {
+		base = defaultDownloadBase
+	}
 	return &UpdateService{
 		currentVersion: strings.TrimSpace(currentVersion),
-		packageJSONURL: DefaultPackageJSONURL,
+		downloadBase:   base,
+		packageJSONURL: base + "/package.json",
 	}
+}
+
+func (s *UpdateService) UpdateCommand() string {
+	if s.downloadBase == defaultDownloadBase {
+		return "curl -fsSL " + defaultDownloadBase + "/update.sh | bash"
+	}
+	base := "'" + strings.ReplaceAll(s.downloadBase, "'", "'\\''") + "'"
+	return "curl -fsSL " + base + "/update.sh | VK_SSL_DOWNLOAD_BASE=" + base + " bash"
 }
 
 func (s *UpdateService) CurrentVersion() string { return s.currentVersion }
@@ -175,7 +186,7 @@ func (s *UpdateService) StartUpdateJob(ctx context.Context, targetVersion, healt
 		return "", fmt.Errorf("%s", message)
 	}
 	id := NewTaskID()
-	environment, err := updateEnvironment(id, targetVersion, healthAddr, configPath)
+	environment, err := s.updateEnvironment(id, targetVersion, healthAddr, configPath)
 	if err != nil {
 		return "", err
 	}
@@ -228,7 +239,7 @@ cleanup() {
 trap cleanup EXIT
 state starting "更新任务已启动"
 exec >> /tmp/vk-ssl-auto-deploy-update.log 2>&1
-update_url="` + updateScriptURL + `"
+update_url="${VK_SSL_DOWNLOAD_BASE}/update.sh"
 if command -v curl >/dev/null; then
   curl -fsSL --connect-timeout 15 --max-time 60 "$update_url" -o "${0%/*}/update.sh"
 else
@@ -267,7 +278,7 @@ bash "${0%/*}/update.sh"
 	return "", fmt.Errorf("更新服务已提交，但未确认获取更新锁，请查看 journalctl -u vk-ssl-auto-deploy-update")
 }
 
-func updateEnvironment(id, targetVersion, healthAddr, configPath string) ([]string, error) {
+func (s *UpdateService) updateEnvironment(id, targetVersion, healthAddr, configPath string) ([]string, error) {
 	if configPath == "" {
 		return nil, fmt.Errorf("更新配置路径不能为空")
 	}
@@ -276,6 +287,7 @@ func updateEnvironment(id, targetVersion, healthAddr, configPath string) ([]stri
 		return nil, fmt.Errorf("无法确定更新配置的绝对路径: %w", err)
 	}
 	return []string{"--setenv=VK_SSL_UPDATE_TASK_ID=" + id, "--setenv=VK_SSL_TARGET_VERSION=" + targetVersion,
+		"--setenv=VK_SSL_DOWNLOAD_BASE=" + s.downloadBase,
 		"--setenv=VK_SSL_HEALTH_ADDR=" + healthAddr, "--setenv=VK_SSL_CONFIG_PATH=" + absolutePath}, nil
 }
 

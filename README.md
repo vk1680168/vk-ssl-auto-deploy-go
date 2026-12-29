@@ -21,10 +21,10 @@ SSL 证书自动部署工具 - Go 语言版本
 ### Linux 一键安装（推荐）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/install.sh | bash
+curl -fsSL https://gitee.vk168.top/install.sh | bash
 ```
 
-安装和更新脚本从 GitHub 的 `master` 分支读取 `package.json`，再从 [GitHub Releases](https://github.com/vk1680168/vk-ssl-auto-deploy-go/releases) 下载对应版本的程序。服务器需要能访问 GitHub 的原始文件和 Release 附件。
+安装、更新和后台版本检查默认使用自建下载站 `https://gitee.vk168.top`。程序按版本和 CPU 架构下载，无需连接代码仓库。
 
 安装脚本会自动完成以下操作：
 
@@ -50,12 +50,12 @@ systemctl restart vk-ssl-auto-deploy   # 重启服务
 systemctl stop vk-ssl-auto-deploy      # 停止服务
 ```
 
-### 从旧下载地址迁移到 GitHub
+### 切换到自建下载站
 
-如果旧版后台仍通过旧地址检查更新，已安装 **3.0.0 或以上版本** 的用户可用 root 执行一次以下命令，升级到已发布的 GitHub 版本。自定义端口或配置文件的用户需同时设置 `VK_SSL_HEALTH_ADDR` 和 `VK_SSL_CONFIG_PATH`。
+如果旧版后台仍通过旧地址检查更新，已安装 **3.0.0 或以上版本** 的用户可用 root 执行一次以下命令，从下载站获取当前版本并保存下载地址。自定义端口或配置文件的用户需同时设置 `VK_SSL_HEALTH_ADDR` 和 `VK_SSL_CONFIG_PATH`。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/update.sh | bash
+curl -fsSL https://gitee.vk168.top/update.sh | bash
 ```
 
 ### 旧版本手动卸载后重新安装
@@ -81,6 +81,7 @@ printf '备份目录：%s\n' "$backup_dir"
 systemctl stop vk-ssl-auto-deploy
 systemctl disable vk-ssl-auto-deploy
 rm -f /etc/systemd/system/vk-ssl-auto-deploy.service
+rm -f /etc/systemd/system/vk-ssl-auto-deploy.service.d/vk-ssl-download.conf
 systemctl daemon-reload
 mv /vk-ssl/vk-ssl-auto-deploy "$backup_dir/vk-ssl-auto-deploy.old"
 rm -f /usr/local/bin/vk-ssl
@@ -91,14 +92,14 @@ rm -f /usr/local/bin/vk-ssl
 标准安装直接重新安装 3.0.0 或以上版本：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/install.sh | bash
+curl -fsSL https://gitee.vk168.top/install.sh | bash
 ```
 
 如果原服务使用自定义端口、工作目录或 `-config` 参数，应在重新安装前恢复已备份的服务文件，并给安装脚本传入对应的健康检查地址和**绝对配置路径**。例如：
 
 ```bash
 cp -a "$backup_dir/service" /etc/systemd/system/vk-ssl-auto-deploy.service
-curl -fsSL https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/install.sh |
+curl -fsSL https://gitee.vk168.top/install.sh |
   VK_SSL_HEALTH_ADDR=http://127.0.0.1:18001 VK_SSL_CONFIG_PATH=/custom/config.json bash
 ```
 
@@ -108,7 +109,7 @@ curl -fsSL https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/mas
 
 如果不想使用一键脚本，也可以手动安装：
 
-1. 从 [Releases](https://github.com/vk1680168/vk-ssl-auto-deploy-go/releases) 页面下载对应平台的可执行文件：
+1. 从 [版本文件](https://gitee.vk168.top/package.json) 读取 `version`，从 `https://gitee.vk168.top/releases/<版本号>/` 下载对应平台的可执行文件：
 
    - `vk-ssl-auto-deploy-linux-amd64` - Linux x86_64
    - `vk-ssl-auto-deploy-linux-arm64` - Linux ARM64
@@ -464,13 +465,32 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o vk-ssl-auto-d
 
 双击运行 `build.bat` 即可自动构建多平台版本。
 
-### 发布到 GitHub Releases
+### 发布到自建下载站
 
-1. 在发布提交中更新 `package.json` 的 `version`，运行 `build.bat` 构建。发布标签与该版本号必须完全一致，例如 `3.1.4`，不要额外添加 `v`。
-2. 在该提交上创建 GitHub Release，上传 `releases/` 下的 `vk-ssl-auto-deploy-linux-amd64` 和 `vk-ssl-auto-deploy-linux-arm64` 原始文件，保留文件名。仅推送 Git 标签不会生成这两个附件。
-3. 确认两个附件可下载后，再将发布提交合入 `master`，避免客户端提前检测到尚不可下载的版本。
+在项目根目录用 Node.js 和 Go 运行 `npm run build:download`。脚本读取根目录 `package.json` 的 `version` 和 `downloadBase`，编译两个 Linux 程序，并将相同的下载根地址写入两个脚本和程序。输出目录为 `releases/download-<版本号>/`，其中的 `package.json` 只包含版本号。
 
-迁移旧版后台时，可在新版发布后将 [Nginx 配置](scripts/nginx-proxy.conf) 中本项目的四个跳转规则应用到旧代理站点。旧版后台会通过原地址获取新版脚本，其他仓库和历史附件仍使用原代理。
+将输出目录的**内容**原样上传到下载站根目录。以 3.1.3 为例：
+
+```text
+install.sh
+update.sh
+package.json
+releases/3.1.3/vk-ssl-auto-deploy-linux-amd64
+releases/3.1.3/vk-ssl-auto-deploy-linux-arm64
+```
+
+- 先上传两个程序及脚本，最后更新 `package.json`。每次发布使用新版本号，保留旧版本目录。Web 资源已嵌入程序，无需上传源码、配置、证书或私钥。
+- 参考 [Nginx 配置](scripts/nginx-proxy.conf) 中的下载站规则，确认站点 `root` 指向上传目录，并精确放行根目录的 `/package.json`。执行 `nginx -t` 通过后再重载。该配置不转发旧仓库路径，仍使用旧地址的机器请按上文“切换到自建下载站”操作。
+- 更换服务器时，只需修改项目 `package.json` 的 `downloadBase` 后重新打包，也可单次执行 `npm run build:download -- https://download.example.com/vk-ssl`。上传到对应目录后，已安装的机器执行一次新站的 `update.sh` 即可切换。旧站点需在迁移期间继续可用，或通知用户手动切换。
+
+也可以在安装或升级时覆盖根地址，变量应传给 `bash`：
+
+```bash
+base=https://download.example.com/vk-ssl
+curl -fsSL "$base/install.sh" | VK_SSL_DOWNLOAD_BASE="$base" bash
+```
+
+脚本通过 `/etc/systemd/system/vk-ssl-auto-deploy.service.d/vk-ssl-download.conf` 保存下载根地址，供后台和终端后续升级使用。自定义 `VK_SSL_PACKAGE_JSON_URL`、`VK_SSL_RELEASE_BASE` 或 `VK_SSL_INSTALL_SCRIPT_URL` 仅覆盖本次脚本运行中的对应地址。下载站应使用可信的 HTTPS 地址。
 
 ## 开发验证
 

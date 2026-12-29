@@ -143,7 +143,7 @@ func (s *Server) ExecuteSystemUpdate(c *gin.Context) {
 		"data": gin.H{
 			"taskId":        id,
 			"targetVersion": check.LatestVersion,
-			"command":       service.DefaultUpdateCommand,
+			"command":       s.updateSvc.UpdateCommand(),
 		},
 	})
 }

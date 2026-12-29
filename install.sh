@@ -8,8 +8,13 @@ SERVICE_FILE="${VK_SSL_SERVICE_FILE:-/etc/systemd/system/${SERVICE_NAME}.service
 COMMAND_PATH="${VK_SSL_COMMAND_PATH:-/usr/local/bin/vk-ssl}"
 STATE_PATH="${VK_SSL_STATE_PATH:-/tmp/vk-ssl-auto-deploy-update.state.json}"
 LOCK_PATH="${VK_SSL_LOCK_PATH:-/run/lock/vk-ssl-auto-deploy-update.lock}"
-PACKAGE_JSON_URL="${VK_SSL_PACKAGE_JSON_URL:-https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/package.json}"
-RELEASE_BASE="${VK_SSL_RELEASE_BASE:-https://github.com/vk1680168/vk-ssl-auto-deploy-go/releases/download}"
+# 自建下载站只需提供一个根地址，单项覆盖仍优先。
+DEFAULT_DOWNLOAD_BASE='https://gitee.vk168.top'
+DOWNLOAD_BASE="${VK_SSL_DOWNLOAD_BASE:-$DEFAULT_DOWNLOAD_BASE}"
+DOWNLOAD_BASE="${DOWNLOAD_BASE%/}"
+[[ "$DOWNLOAD_BASE" =~ ^https?://[A-Za-z0-9._-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]] || { echo "[ERROR] 无效的 VK_SSL_DOWNLOAD_BASE" >&2; exit 1; }
+PACKAGE_JSON_URL="${VK_SSL_PACKAGE_JSON_URL:-$DOWNLOAD_BASE/package.json}"
+RELEASE_BASE="${VK_SSL_RELEASE_BASE:-$DOWNLOAD_BASE/releases}"
 HEALTH_ADDR="${VK_SSL_HEALTH_ADDR:-http://127.0.0.1:16001}"
 CONFIG_PATH="${VK_SSL_CONFIG_PATH:-${INSTALL_DIR}/config.json}"
 TASK_ID="${VK_SSL_UPDATE_TASK_ID:-$(date +%s)-$$}"
@@ -76,6 +81,8 @@ write_state() {
   mv -f "$temporary" "$STATE_PATH"
 }
 TMP_BIN='' HEADERS='' DOWNLOAD_PID='' BACKUP_PATH='' REPLACED=false
+SOURCE_FILE="${SERVICE_FILE}.d/vk-ssl-download.conf"
+SOURCE_CHANGED=false SOURCE_BACKUP='' SOURCE_TEMP=''
 PREVIOUS_ACTIVE=false SUCCESS=false PROGRESS_ACTIVE=false
 TOTAL_BYTES=0 DOWNLOADED=0 LAST_BUCKET=-1 LAST_UNKNOWN=0
 finish_progress() {
@@ -98,6 +105,11 @@ cleanup() {
   finish_progress
   if [ "$SUCCESS" != true ]; then
     [ "$result" -ne 0 ] || result=1
+    if [ "$SOURCE_CHANGED" = true ]; then
+      if [ -n "$SOURCE_BACKUP" ]; then mv -f "$SOURCE_BACKUP" "$SOURCE_FILE" || warn "请手动恢复下载配置: $SOURCE_BACKUP"
+      else rm -f -- "$SOURCE_FILE"; fi
+      systemctl daemon-reload
+    fi
     if [ "$REPLACED" = true ] && [ -n "$BACKUP_PATH" ]; then
       local rollback
       rollback=$(mktemp "${INSTALL_DIR}/.vk-ssl-rollback.XXXXXX")
@@ -116,6 +128,7 @@ cleanup() {
     printf '[ERROR] %s\n' "$message" >&2
   fi
   [ -z "$TMP_BIN" ] || rm -f -- "$TMP_BIN"
+  [ -z "$SOURCE_TEMP" ] || rm -f -- "$SOURCE_TEMP"
   [ -z "$HEADERS" ] || rm -f -- "$HEADERS"
   exit "$result"
 }
@@ -254,6 +267,20 @@ RestartSec=10
 WantedBy=multi-user.target
 EOF
 fi
+# 用独立配置保留下载站，升级时不改动已有的服务参数。
+if [ ! -f "$SOURCE_FILE" ] || ! grep -Fxq "Environment=\"VK_SSL_DOWNLOAD_BASE=$DOWNLOAD_BASE\"" "$SOURCE_FILE"; then
+  mkdir -p "${SERVICE_FILE}.d"
+  SOURCE_TEMP=$(mktemp "${SERVICE_FILE}.d/.download.XXXXXX")
+  printf '[Service]\nEnvironment="VK_SSL_DOWNLOAD_BASE=%s"\n' "$DOWNLOAD_BASE" > "$SOURCE_TEMP"
+  chmod 644 "$SOURCE_TEMP"
+  if [ -f "$SOURCE_FILE" ]; then
+    SOURCE_BACKUP=$(mktemp "${SERVICE_FILE}.d/.previous.XXXXXX")
+    cp -p "$SOURCE_FILE" "$SOURCE_BACKUP"
+  fi
+  SOURCE_CHANGED=true
+  mv -f "$SOURCE_TEMP" "$SOURCE_FILE"
+  SOURCE_TEMP=''
+fi
 write_state restarting 100 "$DOWNLOADED" "$TOTAL_BYTES" "正在重启服务"
 info "正在重启服务: ${SERVICE_NAME} ..."
 systemctl daemon-reload
@@ -268,6 +295,7 @@ mv -f "$WRAPPER" "$COMMAND_PATH"
 
 write_state done 100 "$DOWNLOADED" "$TOTAL_BYTES" "更新完成，服务已启动成功"
 SUCCESS=true
+[ -z "$SOURCE_BACKUP" ] || rm -f -- "$SOURCE_BACKUP"
 info "服务启动成功！"
 info "正在自动检测并测试 Nginx，已有配置将保留..."
 if ! "$BIN_PATH" cli --config "$CONFIG_PATH" --addr "$HEALTH_ADDR" --timeout 2m nginx setup --auto </dev/null; then
