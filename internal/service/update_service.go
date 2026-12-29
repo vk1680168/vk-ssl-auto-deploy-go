@@ -20,8 +20,10 @@ import (
 )
 
 const (
-	DefaultPackageJSONURL    = "https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/package.json"
-	DefaultUpdateCommand     = "curl -fsSL https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/update.sh | bash"
+	repositoryRawURL         = "https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/"
+	DefaultPackageJSONURL    = repositoryRawURL + "package.json"
+	updateScriptURL          = repositoryRawURL + "update.sh"
+	DefaultUpdateCommand     = "curl -fsSL " + updateScriptURL + " | bash"
 	MinimumAutoUpdateVersion = "3.0.0"
 )
 
@@ -226,10 +228,11 @@ cleanup() {
 trap cleanup EXIT
 state starting "更新任务已启动"
 exec >> /tmp/vk-ssl-auto-deploy-update.log 2>&1
+update_url="` + updateScriptURL + `"
 if command -v curl >/dev/null; then
-  curl -fsSL --connect-timeout 15 --max-time 60 https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/update.sh -o "${0%/*}/update.sh"
+  curl -fsSL --connect-timeout 15 --max-time 60 "$update_url" -o "${0%/*}/update.sh"
 else
-  wget -q --timeout=60 -O "${0%/*}/update.sh" https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/update.sh
+  wget -q --timeout=60 -O "${0%/*}/update.sh" "$update_url"
 fi
 bash "${0%/*}/update.sh"
 `
@@ -283,8 +286,7 @@ func fetchLatestVersionFromPackageJSON(ctx context.Context, url string) (string,
 			if len(via) >= 10 {
 				return fmt.Errorf("检查更新重定向次数过多")
 			}
-			// Go 自动生成的代理域名 Referer 会触发 Gitee 源码下载的防盗链检查。
-			// 公开文件通过签名 URL 下载，与 curl 一样不发送 Referer。
+			// 与 curl 保持一致，重定向时不向下载站点发送来源地址。
 			req.Header.Del("Referer")
 			return nil
 		},

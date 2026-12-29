@@ -21,12 +21,12 @@ SSL 证书自动部署工具 - Go 语言版本
 ### Linux 一键安装（推荐）
 
 ```bash
-curl -fsSL https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/install.sh | bash
 ```
 
-安装和更新的脚本、版本信息及可执行文件默认通过 `gitee.vk168.top` 代理下载入口获取。
+安装和更新脚本从 GitHub 的 `master` 分支读取 `package.json`，再从 [GitHub Releases](https://github.com/vk1680168/vk-ssl-auto-deploy-go/releases) 下载对应版本的程序。服务器需要能访问 GitHub 的原始文件和 Release 附件。
 
-脚本会自动完成以下操作：
+安装脚本会自动完成以下操作：
 
 - 检测 CPU 架构（amd64 / arm64）
 - 下载对应版本的可执行文件到 `/vk-ssl` 目录
@@ -48,6 +48,14 @@ systemctl status vk-ssl-auto-deploy    # 查看状态
 journalctl -u vk-ssl-auto-deploy -f    # 查看日志
 systemctl restart vk-ssl-auto-deploy   # 重启服务
 systemctl stop vk-ssl-auto-deploy      # 停止服务
+```
+
+### 从旧下载地址迁移到 GitHub
+
+如果旧版后台仍通过旧地址检查更新，已安装 **3.0.0 或以上版本** 的用户可用 root 执行一次以下命令，升级到已发布的 GitHub 版本。自定义端口或配置文件的用户需同时设置 `VK_SSL_HEALTH_ADDR` 和 `VK_SSL_CONFIG_PATH`。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/update.sh | bash
 ```
 
 ### 旧版本手动卸载后重新安装
@@ -83,14 +91,14 @@ rm -f /usr/local/bin/vk-ssl
 标准安装直接重新安装 3.0.0 或以上版本：
 
 ```bash
-curl -fsSL https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/install.sh | bash
 ```
 
 如果原服务使用自定义端口、工作目录或 `-config` 参数，应在重新安装前恢复已备份的服务文件，并给安装脚本传入对应的健康检查地址和**绝对配置路径**。例如：
 
 ```bash
 cp -a "$backup_dir/service" /etc/systemd/system/vk-ssl-auto-deploy.service
-curl -fsSL https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/install.sh |
+curl -fsSL https://raw.githubusercontent.com/vk1680168/vk-ssl-auto-deploy-go/master/install.sh |
   VK_SSL_HEALTH_ADDR=http://127.0.0.1:18001 VK_SSL_CONFIG_PATH=/custom/config.json bash
 ```
 
@@ -100,7 +108,7 @@ curl -fsSL https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/raw/master/instal
 
 如果不想使用一键脚本，也可以手动安装：
 
-1. 从 [Releases](https://gitee.vk168.top/vk168/vk-ssl-auto-deploy-go/releases) 页面下载对应平台的可执行文件：
+1. 从 [Releases](https://github.com/vk1680168/vk-ssl-auto-deploy-go/releases) 页面下载对应平台的可执行文件：
 
    - `vk-ssl-auto-deploy-linux-amd64` - Linux x86_64
    - `vk-ssl-auto-deploy-linux-arm64` - Linux ARM64
@@ -442,7 +450,7 @@ Linux 下重载后会通过本机 TLS 连接逐一检查所选站点的监听地
 
 ```bash
 # 克隆项目
-git clone https://gitee.com/vk168/vk-ssl-auto-deploy-go.git
+git clone https://github.com/vk1680168/vk-ssl-auto-deploy-go.git
 cd vk-ssl-auto-deploy-go
 
 # 下载依赖
@@ -456,13 +464,21 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o vk-ssl-auto-d
 
 双击运行 `build.bat` 即可自动构建多平台版本。
 
+### 发布到 GitHub Releases
+
+1. 在发布提交中更新 `package.json` 的 `version`，运行 `build.bat` 构建。发布标签与该版本号必须完全一致，例如 `3.1.4`，不要额外添加 `v`。
+2. 在该提交上创建 GitHub Release，上传 `releases/` 下的 `vk-ssl-auto-deploy-linux-amd64` 和 `vk-ssl-auto-deploy-linux-arm64` 原始文件，保留文件名。仅推送 Git 标签不会生成这两个附件。
+3. 确认两个附件可下载后，再将发布提交合入 `master`，避免客户端提前检测到尚不可下载的版本。
+
+迁移旧版后台时，可在新版发布后将 [Nginx 配置](scripts/nginx-proxy.conf) 中本项目的四个跳转规则应用到旧代理站点。旧版后台会通过原地址获取新版脚本，其他仓库和历史附件仍使用原代理。
+
 ## 开发验证
 
 ```bash
 go test ./...
 go vet ./...
 node --test web/admin_test.js
-bash -n install.sh update.sh
+bash -n install.sh && bash -n update.sh
 python scripts/test_installer.py --bash /bin/bash -v
 ```
 
