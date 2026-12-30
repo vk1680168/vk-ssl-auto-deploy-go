@@ -19,8 +19,25 @@ import (
 	"vk-ssl-auto-deploy-go/internal/util"
 )
 
+const (
+	primaryDownloadBase = "https://gitee.vk168.top"
+	cdnDownloadBase     = "https://gitee.cdn.vk168.top"
+)
+
 // build:download embeds the same base URL in the server and both scripts.
-var defaultDownloadBase = "https://gitee.vk168.top"
+var defaultDownloadBase = primaryDownloadBase
+
+// Never fall back from a private download site to a public one.
+func downloadSites(base string) []string {
+	switch base {
+	case primaryDownloadBase:
+		return []string{base, cdnDownloadBase}
+	case cdnDownloadBase:
+		return []string{base, primaryDownloadBase}
+	default:
+		return []string{base}
+	}
+}
 
 const MinimumAutoUpdateVersion = "3.0.0"
 
@@ -66,8 +83,7 @@ func (s *UpdateService) ReinstallMessage() string {
 
 type UpdateService struct {
 	currentVersion string
-	downloadBase   string
-	packageJSONURL string
+	sites          []string // preferred first, protected by mu
 
 	mu          sync.Mutex
 	lastChecked time.Time
@@ -84,45 +100,64 @@ func NewUpdateService(currentVersion string) *UpdateService {
 	}
 	return &UpdateService{
 		currentVersion: strings.TrimSpace(currentVersion),
-		downloadBase:   base,
-		packageJSONURL: base + "/package.json",
+		sites:          downloadSites(base),
 	}
 }
 
 func (s *UpdateService) UpdateCommand() string {
-	if s.downloadBase == defaultDownloadBase {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sites[0] == defaultDownloadBase {
 		return "curl -fsSL " + defaultDownloadBase + "/update.sh | bash"
 	}
-	base := "'" + strings.ReplaceAll(s.downloadBase, "'", "'\\''") + "'"
+	base := "'" + strings.ReplaceAll(s.sites[0], "'", "'\\''") + "'"
 	return "curl -fsSL " + base + "/update.sh | VK_SSL_DOWNLOAD_BASE=" + base + " bash"
 }
 
 func (s *UpdateService) CurrentVersion() string { return s.currentVersion }
 
 func (s *UpdateService) Check(ctx context.Context) (*UpdateCheckResult, error) {
+	s.mu.Lock()
+	sites := s.sites // immutable snapshot, replaced on successful failover
 	if message := s.ReinstallMessage(); message != "" {
-		return &UpdateCheckResult{CurrentVersion: s.currentVersion, CheckedAt: time.Now(), SourceURL: s.packageJSONURL,
+		s.mu.Unlock()
+		return &UpdateCheckResult{CurrentVersion: s.currentVersion, CheckedAt: time.Now(), SourceURL: sites[0] + "/package.json",
 			RequiresReinstall: true, ReinstallMessage: message}, nil
 	}
-	s.mu.Lock()
 	if s.lastErr == nil && s.lastResult != nil && time.Since(s.lastChecked) < 30*time.Second {
 		res := *s.lastResult
-		err := s.lastErr
 		s.mu.Unlock()
-		return &res, err
+		return &res, nil
 	}
 	s.mu.Unlock()
 
-	latest, err := fetchLatestVersionFromPackageJSON(ctx, s.packageJSONURL)
+	// Reserve time for the alternate site within the API's 10 second deadline.
+	first := ctx
+	if len(sites) == 2 {
+		var cancel context.CancelFunc
+		first, cancel = context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+	}
+	source := sites[0] + "/package.json"
+	latest, err := fetchLatestVersionFromPackageJSON(first, source)
+	retry := err != nil && len(sites) == 2 && ctx.Err() == nil
+	if retry {
+		util.LogWarning("[系统更新] 获取 %s 失败，切换到 %s: %v", source, sites[1], err)
+		source = sites[1] + "/package.json"
+		latest, err = fetchLatestVersionFromPackageJSON(ctx, source)
+	}
 	res := &UpdateCheckResult{
 		CurrentVersion: s.currentVersion,
 		LatestVersion:  latest,
-		HasUpdate:      compareVersion(s.currentVersion, latest) < 0,
+		HasUpdate:      err == nil && compareVersion(s.currentVersion, latest) < 0,
 		CheckedAt:      time.Now(),
-		SourceURL:      s.packageJSONURL,
+		SourceURL:      source,
 	}
 
 	s.mu.Lock()
+	if retry && err == nil {
+		s.sites = []string{sites[1], sites[0]}
+	}
 	s.lastChecked = time.Now()
 	s.lastResult = res
 	s.lastErr = err
@@ -239,13 +274,25 @@ cleanup() {
 trap cleanup EXIT
 state starting "更新任务已启动"
 exec >> /tmp/vk-ssl-auto-deploy-update.log 2>&1
-update_url="${VK_SSL_DOWNLOAD_BASE}/update.sh"
-if command -v curl >/dev/null; then
-  curl -fsSL --connect-timeout 15 --max-time 60 "$update_url" -o "${0%/*}/update.sh"
-else
-  wget -q --timeout=60 -O "${0%/*}/update.sh" "$update_url"
-fi
-bash "${0%/*}/update.sh"
+script="${0%/*}/update.sh"
+fetch_update() {
+  if command -v curl >/dev/null; then
+    curl -fsSL --connect-timeout 5 --max-time 20 "$1" -o "$script" || return 1
+  else
+    wget -q --timeout=20 --tries=1 -O "$script" "$1" || return 1
+  fi
+  [ "$(head -n 1 "$script")" = '#!/bin/bash' ] && bash -n "$script"
+}
+for base in "$VK_SSL_DOWNLOAD_BASE" "$VK_SSL_DOWNLOAD_FALLBACK"; do
+  [ -n "$base" ] || break
+  if fetch_update "$base/update.sh"; then
+    VK_SSL_DOWNLOAD_BASE="$base" bash "$script"
+    exit 0
+  fi
+  echo "[WARN] 获取更新脚本失败: $base/update.sh" >&2
+done
+state error "无法从下载站获取有效的更新脚本"
+exit 1
 `
 	if err := os.WriteFile(launcher, []byte(script), 0700); err != nil {
 		os.Remove(dir)
@@ -286,8 +333,16 @@ func (s *UpdateService) updateEnvironment(id, targetVersion, healthAddr, configP
 	if err != nil {
 		return nil, fmt.Errorf("无法确定更新配置的绝对路径: %w", err)
 	}
+	s.mu.Lock()
+	sites := s.sites
+	s.mu.Unlock()
+	fallback := ""
+	if len(sites) == 2 {
+		fallback = sites[1]
+	}
 	return []string{"--setenv=VK_SSL_UPDATE_TASK_ID=" + id, "--setenv=VK_SSL_TARGET_VERSION=" + targetVersion,
-		"--setenv=VK_SSL_DOWNLOAD_BASE=" + s.downloadBase,
+		"--setenv=VK_SSL_DOWNLOAD_BASE=" + sites[0],
+		"--setenv=VK_SSL_DOWNLOAD_FALLBACK=" + fallback,
 		"--setenv=VK_SSL_HEALTH_ADDR=" + healthAddr, "--setenv=VK_SSL_CONFIG_PATH=" + absolutePath}, nil
 }
 
@@ -324,13 +379,15 @@ func fetchLatestVersionFromPackageJSON(ctx context.Context, url string) (string,
 		return "", err
 	}
 
-	// 直接从 JSON 文本里提取 "version": "x.y.z"
-	re := regexp.MustCompile(`(?m)"version"\s*:\s*"([^"]+)"`)
-	m := re.FindStringSubmatch(string(body))
-	if len(m) < 2 {
-		return "", fmt.Errorf("package.json 中未找到 version 字段")
+	var metadata struct{ Version string }
+	if err := json.Unmarshal(body, &metadata); err != nil {
+		return "", fmt.Errorf("无效的 package.json: %w", err)
 	}
-	return strings.TrimSpace(m[1]), nil
+	version := strings.TrimSpace(metadata.Version)
+	if supported, _ := autoUpdateVersion(version); !supported {
+		return "", fmt.Errorf("package.json 中未找到有效的版本号")
+	}
+	return version, nil
 }
 
 // compareVersion returns:

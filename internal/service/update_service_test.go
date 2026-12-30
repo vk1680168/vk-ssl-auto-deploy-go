@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAutoUpdateMinimumVersion(t *testing.T) {
@@ -40,7 +41,7 @@ func TestAutoUpdateMinimumVersion(t *testing.T) {
 				t.Fatal("missing reinstall guidance")
 			}
 			// Rejection must precede network, platform checks, locks and process launch.
-			s.packageJSONURL = ":invalid"
+			s.sites = []string{":invalid"}
 			check, err := s.Check(context.Background())
 			if err != nil || !check.RequiresReinstall || check.ReinstallMessage != s.ReinstallMessage() {
 				t.Fatalf("check: %+v, %v", check, err)
@@ -84,7 +85,7 @@ func TestSupportedVersionStillChecksForUpdates(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := NewUpdateService("3.0.0")
-	s.packageJSONURL = srv.URL
+	s.sites = []string{srv.URL}
 	for i := 0; i < 2; i++ {
 		check, err := s.Check(context.Background())
 		if err != nil || check.RequiresReinstall || check.ReinstallMessage != "" || !check.HasUpdate || check.LatestVersion != "3.1.0" {
@@ -119,7 +120,7 @@ func TestUpdateCheckDoesNotForwardProxyReferer(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := NewUpdateService("3.0.3")
-	s.packageJSONURL = srv.URL + "/package.json"
+	s.sites = []string{srv.URL}
 	check, err := s.Check(context.Background())
 	if err != nil || !check.HasUpdate || check.LatestVersion != "3.1.0" {
 		t.Fatalf("redirected update check: %+v, %v", check, err)
@@ -138,7 +139,7 @@ func TestUpdateCheckRetriesAfterFailure(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := NewUpdateService("3.0.3")
-	s.packageJSONURL = srv.URL
+	s.sites = []string{srv.URL}
 	if _, err := s.Check(context.Background()); err == nil {
 		t.Fatal("failed download reported success")
 	}
@@ -219,5 +220,51 @@ func TestUpdateConfigWorker(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != "original configuration" {
 		t.Fatalf("wrong config: %q, %v", data, err)
+	}
+}
+
+func TestDownloadSiteOrder(t *testing.T) {
+	for _, pair := range [][2]string{{primaryDownloadBase, cdnDownloadBase}, {cdnDownloadBase, primaryDownloadBase}} {
+		t.Setenv("VK_SSL_DOWNLOAD_BASE", pair[0]+"/")
+		s := NewUpdateService("3.2.0")
+		if len(s.sites) != 2 || s.sites[1] != pair[1] || !strings.Contains(s.UpdateCommand(), pair[0]) {
+			t.Fatal(s.UpdateCommand())
+		}
+	}
+	if got := downloadSites(primaryDownloadBase + "/private"); len(got) != 1 {
+		t.Fatalf("unexpected public fallback: %v", got)
+	}
+}
+
+func TestUpdateFailoverAndRecovery(t *testing.T) {
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.URL.Path)
+		switch len(calls) {
+		case 1:
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		case 4:
+			fmt.Fprint(w, `{"version":"bad"}`)
+		default:
+			fmt.Fprint(w, `{"version":"3.2.1"}`)
+		}
+	}))
+	defer srv.Close()
+	a, b := srv.URL+"/main", srv.URL+"/cdn"
+	s := NewUpdateService("3.2.0")
+	s.sites = []string{a, b}
+	for _, want := range []string{b, b, a} {
+		s.lastChecked = time.Time{}
+		check, err := s.Check(context.Background())
+		if err != nil || check.SourceURL != want+"/package.json" || !check.HasUpdate {
+			t.Fatalf("result: %+v, err: %v", check, err)
+		}
+		args, err := s.updateEnvironment("job", check.LatestVersion, "http://localhost", "config.json")
+		if err != nil || !strings.Contains(strings.Join(args, "\n"), "--setenv=VK_SSL_DOWNLOAD_BASE="+want+"\n--setenv=VK_SSL_DOWNLOAD_FALLBACK="+s.sites[1]+"\n") {
+			t.Fatalf("worker sites: %v, %v", args, err)
+		}
+	}
+	if strings.Join(calls, ",") != "/main/package.json,/cdn/package.json,/cdn/package.json,/cdn/package.json,/main/package.json" {
+		t.Fatal(calls)
 	}
 }

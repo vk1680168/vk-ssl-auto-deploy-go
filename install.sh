@@ -13,8 +13,13 @@ DEFAULT_DOWNLOAD_BASE='https://gitee.vk168.top'
 DOWNLOAD_BASE="${VK_SSL_DOWNLOAD_BASE:-$DEFAULT_DOWNLOAD_BASE}"
 DOWNLOAD_BASE="${DOWNLOAD_BASE%/}"
 [[ "$DOWNLOAD_BASE" =~ ^https?://[A-Za-z0-9._-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]] || { echo "[ERROR] 无效的 VK_SSL_DOWNLOAD_BASE" >&2; exit 1; }
-PACKAGE_JSON_URL="${VK_SSL_PACKAGE_JSON_URL:-$DOWNLOAD_BASE/package.json}"
-RELEASE_BASE="${VK_SSL_RELEASE_BASE:-$DOWNLOAD_BASE/releases}"
+# 只在两个官方站点之间切换，不将自建站请求转到其他域名。
+alternate_base() {
+  case "$1" in
+    https://gitee.vk168.top) echo https://gitee.cdn.vk168.top ;;
+    https://gitee.cdn.vk168.top) echo https://gitee.vk168.top ;;
+  esac
+}
 HEALTH_ADDR="${VK_SSL_HEALTH_ADDR:-http://127.0.0.1:16001}"
 CONFIG_PATH="${VK_SSL_CONFIG_PATH:-${INSTALL_DIR}/config.json}"
 TASK_ID="${VK_SSL_UPDATE_TASK_ID:-$(date +%s)-$$}"
@@ -145,13 +150,25 @@ elif command -v wget >/dev/null; then DOWNLOADER=wget
 else error "未找到 curl 或 wget，请先安装其中之一"; fi
 
 fetch_metadata() {
-  if [ "$DOWNLOADER" = curl ]; then curl -fsSL --connect-timeout 15 --max-time 60 "$1"
-  else wget -q --timeout=60 --tries=1 -O - "$1"; fi
+  if [ "$DOWNLOADER" = curl ]; then curl -fsSL --connect-timeout 5 --max-time 20 "$1"
+  else wget -q --timeout=20 --tries=1 -O - "$1"; fi
+}
+read_version() {
+  local METADATA
+  METADATA=$(fetch_metadata "$1") || return 1
+  VERSION=$(printf '%s' "$METADATA" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 | tr -d '\r') || return 1
+  auto_update_supported "$VERSION"
 }
 VERSION="${VK_SSL_TARGET_VERSION:-}"
 if [ -z "$VERSION" ]; then
-  METADATA=$(fetch_metadata "$PACKAGE_JSON_URL") || error "无法获取 package.json，请检查网络: $PACKAGE_JSON_URL"
-  VERSION=$(printf '%s' "$METADATA" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 | tr -d '\r')
+  url="${VK_SSL_PACKAGE_JSON_URL:-$DOWNLOAD_BASE/package.json}"
+  if ! read_version "$url"; then
+    alternate=$(alternate_base "$DOWNLOAD_BASE")
+    if [ -n "${VK_SSL_PACKAGE_JSON_URL:-}" ] || [ -z "$alternate" ]; then error "无法获取有效的版本号: $url"; fi
+    warn "获取版本失败，切换下载站: $alternate"
+    DOWNLOAD_BASE="$alternate"
+    read_version "$DOWNLOAD_BASE/package.json" || error "两个下载站均无法获取有效的版本号"
+  fi
 fi
 if auto_update_supported "$VERSION"; then :
 else
@@ -166,7 +183,6 @@ case "$ARCH" in
   *) error "不支持的 CPU 架构: $ARCH（仅支持 amd64 / arm64）" ;;
 esac
 info "检测到 CPU 架构: $ARCH -> $ARCH_SUFFIX"
-DOWNLOAD_URL="${RELEASE_BASE}/${VERSION}/vk-ssl-auto-deploy-linux-${ARCH_SUFFIX}"
 
 # Parse only the final GET response, not a redirect or a separate HEAD request.
 get_total() {
@@ -205,38 +221,60 @@ show_progress() {
 
 TMP_BIN=$(mktemp "${INSTALL_DIR}/.vk-ssl-download.XXXXXX")
 HEADERS=$(mktemp "${INSTALL_DIR}/.vk-ssl-headers.XXXXXX")
-info "正在下载新版本 v${VERSION}: ${DOWNLOAD_URL}"
-write_state downloading 0 0 0 "开始下载 v${VERSION}"
-if [ "$DOWNLOADER" = curl ]; then
-  curl -fsSL --connect-timeout 15 --max-time 1800 --dump-header "$HEADERS" -o "$TMP_BIN" "$DOWNLOAD_URL" &
-else
-  wget --server-response --timeout=60 --tries=1 -O "$TMP_BIN" "$DOWNLOAD_URL" 2>"$HEADERS" &
-fi
-DOWNLOAD_PID=$!
-while kill -0 "$DOWNLOAD_PID" 2>/dev/null; do
-  TOTAL_BYTES=$(get_total)
-  DOWNLOADED=$(file_size "$TMP_BIN")
-  PERCENT=0
-  if [ "$TOTAL_BYTES" -gt 0 ]; then
-    PERCENT=$((DOWNLOADED * 100 / TOTAL_BYTES))
-    [ "$PERCENT" -lt 100 ] || PERCENT=99
+download_binary() {
+  local DOWNLOAD_URL="$1" download_ok BINARY_VERSION
+  : > "$HEADERS"
+  : > "$TMP_BIN"
+  TOTAL_BYTES=0 DOWNLOADED=0 LAST_BUCKET=-1 LAST_UNKNOWN=0
+  failure=''
+  info "正在下载新版本 v${VERSION}: ${DOWNLOAD_URL}"
+  write_state downloading 0 0 0 "开始下载 v${VERSION}"
+  if [ "$DOWNLOADER" = curl ]; then
+    curl -fsSL --connect-timeout 5 --speed-limit 1 --speed-time 30 --max-time 1800 --dump-header "$HEADERS" -o "$TMP_BIN" "$DOWNLOAD_URL" &
+  else
+    wget --server-response --timeout=30 --tries=1 -O "$TMP_BIN" "$DOWNLOAD_URL" 2>"$HEADERS" &
   fi
-  write_state downloading "$PERCENT" "$DOWNLOADED" "$TOTAL_BYTES" "下载中"
-  show_progress "$PERCENT"
-  sleep 1
-done
-if wait "$DOWNLOAD_PID"; then DOWNLOAD_PID=''; else DOWNLOAD_PID=''; error "下载失败，请检查网络或下载地址"; fi
-TOTAL_BYTES=$(get_total); DOWNLOADED=$(file_size "$TMP_BIN")
-[ "$DOWNLOADED" -gt 0 ] || error "下载失败：文件为空"
-if [ "$TOTAL_BYTES" -gt 0 ] && [ "$DOWNLOADED" -ne "$TOTAL_BYTES" ]; then error "下载失败：文件长度不匹配"; fi
-show_progress 100 true
-write_state downloaded 100 "$DOWNLOADED" "$TOTAL_BYTES" "下载完成，正在检查程序"
-chmod +x "$TMP_BIN"
-BINARY_VERSION=$("$TMP_BIN" -version) || error "下载的程序无法运行"
-case "$BINARY_VERSION" in
-  "vk-ssl-auto-deploy-go ${VERSION} (built at "*) ;;
-  *) error "下载程序版本不符，预期 ${VERSION}，实际: $BINARY_VERSION" ;;
-esac
+  DOWNLOAD_PID=$!
+  while kill -0 "$DOWNLOAD_PID" 2>/dev/null; do
+    TOTAL_BYTES=$(get_total)
+    DOWNLOADED=$(file_size "$TMP_BIN")
+    PERCENT=0
+    if [ "$TOTAL_BYTES" -gt 0 ]; then
+      PERCENT=$((DOWNLOADED * 100 / TOTAL_BYTES))
+      [ "$PERCENT" -lt 100 ] || PERCENT=99
+    fi
+    write_state downloading "$PERCENT" "$DOWNLOADED" "$TOTAL_BYTES" "下载中"
+    show_progress "$PERCENT"
+    sleep 1
+  done
+  download_ok=true
+  if ! wait "$DOWNLOAD_PID"; then download_ok=false; fi
+  DOWNLOAD_PID=''
+  finish_progress
+  if [ "$download_ok" != true ]; then failure="下载失败，请检查网络或下载地址"; return; fi
+  TOTAL_BYTES=$(get_total); DOWNLOADED=$(file_size "$TMP_BIN")
+  if [ "$DOWNLOADED" -eq 0 ]; then failure="下载失败：文件为空"; return; fi
+  if [ "$TOTAL_BYTES" -gt 0 ] && [ "$DOWNLOADED" -ne "$TOTAL_BYTES" ]; then failure="下载失败：文件长度不匹配"; return; fi
+  show_progress 100 true
+  write_state downloaded 100 "$DOWNLOADED" "$TOTAL_BYTES" "下载完成，正在检查程序"
+  chmod +x "$TMP_BIN"
+  if ! BINARY_VERSION=$("$TMP_BIN" -version); then failure="下载的程序无法运行"; return; fi
+  case "$BINARY_VERSION" in
+    "vk-ssl-auto-deploy-go ${VERSION} (built at "*) ;;
+    *) failure="下载程序版本不符，预期 ${VERSION}，实际: $BINARY_VERSION" ;;
+  esac
+}
+release_path="$VERSION/vk-ssl-auto-deploy-linux-$ARCH_SUFFIX"
+download_binary "${VK_SSL_RELEASE_BASE:-$DOWNLOAD_BASE/releases}/$release_path"
+if [ -n "$failure" ] && [ -z "${VK_SSL_RELEASE_BASE:-}" ]; then
+  alternate=$(alternate_base "$DOWNLOAD_BASE")
+  if [ -n "$alternate" ]; then
+    warn "$failure，切换下载站: $alternate"
+    DOWNLOAD_BASE="$alternate"
+    download_binary "$DOWNLOAD_BASE/releases/$release_path"
+  fi
+fi
+[ -z "$failure" ] || error "$failure"
 info "下载完成，程序版本检查通过"
 if [ "$IS_UPGRADE" = true ]; then
   systemctl is-active --quiet "$SERVICE_NAME" && PREVIOUS_ACTIVE=true

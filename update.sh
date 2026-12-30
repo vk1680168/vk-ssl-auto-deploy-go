@@ -4,7 +4,13 @@ set -Eeuo pipefail
 # validation, lock, replacement and rollback implementation.
 DEFAULT_DOWNLOAD_BASE='https://gitee.vk168.top'
 export VK_SSL_DOWNLOAD_BASE="${VK_SSL_DOWNLOAD_BASE:-$DEFAULT_DOWNLOAD_BASE}"
-INSTALL_SCRIPT_URL="${VK_SSL_INSTALL_SCRIPT_URL:-${VK_SSL_DOWNLOAD_BASE%/}/install.sh}"
+# 只在两个官方站点之间切换，不将自建站请求转到其他域名。
+alternate_base() {
+  case "$1" in
+    https://gitee.vk168.top) echo https://gitee.cdn.vk168.top ;;
+    https://gitee.cdn.vk168.top) echo https://gitee.vk168.top ;;
+  esac
+}
 STATE_PATH="${VK_SSL_STATE_PATH:-/tmp/vk-ssl-auto-deploy-update.state.json}"
 LOCK_PATH="${VK_SSL_LOCK_PATH:-/run/lock/vk-ssl-auto-deploy-update.lock}"
 BIN_PATH="${VK_SSL_INSTALL_DIR:-/vk-ssl}/vk-ssl-auto-deploy"
@@ -68,12 +74,20 @@ if [ ! -e "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ]; then error "未检测到已安�
 check_installed_version
 bootstrap_state starting "正在获取更新脚本"
 TMP_SCRIPT=$(mktemp)
-if command -v curl >/dev/null; then
-  curl -fsSL --connect-timeout 15 --max-time 60 "$INSTALL_SCRIPT_URL" -o "$TMP_SCRIPT"
-elif command -v wget >/dev/null; then
-  wget -q --timeout=60 --tries=1 -O "$TMP_SCRIPT" "$INSTALL_SCRIPT_URL"
-else
-  printf '[ERROR] 未找到 curl 或 wget\n' >&2
-  exit 1
+fetch_installer() {
+  if command -v curl >/dev/null; then
+    curl -fsSL --connect-timeout 5 --max-time 20 "$1" -o "$TMP_SCRIPT" || return 1
+  else
+    wget -q --timeout=20 --tries=1 -O "$TMP_SCRIPT" "$1" || return 1
+  fi
+  [ "$(head -n 1 "$TMP_SCRIPT")" = '#!/bin/bash' ] && bash -n "$TMP_SCRIPT"
+}
+base="${VK_SSL_DOWNLOAD_BASE%/}"
+if ! fetch_installer "${VK_SSL_INSTALL_SCRIPT_URL:-$base/install.sh}"; then
+  alternate=$(alternate_base "$base")
+  if [ -n "${VK_SSL_INSTALL_SCRIPT_URL:-}" ] || [ -z "$alternate" ]; then error "无法获取有效的安装脚本"; fi
+  printf '[WARN] 获取安装脚本失败，切换下载站: %s\n' "$alternate" >&2
+  fetch_installer "$alternate/install.sh" || error "两个下载站均无法获取有效的安装脚本"
+  export VK_SSL_DOWNLOAD_BASE="$alternate"
 fi
 bash "$TMP_SCRIPT" --update-only

@@ -35,3 +35,9 @@ for (const name of ['install.sh', 'update.sh']) {
 fs.writeFileSync(path.join(output, 'package.json'), JSON.stringify({ version }, null, 2) + '\n')
 console.log('上传此目录中的文件，最后上传 package.json：', output)
 console.log(`curl -fsSL ${base}/install.sh | bash`)
+const primary = 'https://gitee.vk168.top'
+const cdn = 'https://gitee.cdn.vk168.top'
+if (base === primary || base === cdn) {
+  const alternate = base === primary ? cdn : primary
+  console.log(`curl -fsSL ${alternate}/install.sh | VK_SSL_DOWNLOAD_BASE=${alternate} bash`)
+}

@@ -197,9 +197,10 @@ esac
         self.assertIn(f'Environment="VK_SSL_DOWNLOAD_BASE={self.base}/vk-ssl"', source.read_text())
         self.assertEqual((self.root / "service").read_text(), "custom unit with custom port")
 
-    def test_default_download_urls(self):
+    def route_official_urls(self, fail=""):
         self.old_install()
         self.use_default_urls()
+        self.env["VK_TEST_FAIL"] = fail
         # Record the actual default URLs, routing all downloads to the local fixture.
         self.env["VK_TEST_SERVER"] = self.base
         self.env["VK_TEST_CURL"] = REAL_CURL
@@ -208,12 +209,16 @@ for arg in "$@"; do
   case "$arg" in
     http*)
       echo "$arg" >> "$VK_TEST_ROOT/urls"
+      if [[ -n "$VK_TEST_FAIL" && "$arg" == *"$VK_TEST_FAIL"* ]]; then exit 35; fi
       arg="$VK_TEST_SERVER/${arg##*/}" ;;
   esac
   args+=("$arg")
 done
 exec "$VK_TEST_CURL" "${args[@]}"
 ''')
+
+    def test_default_download_urls(self):
+        self.route_official_urls()
         result = self.run_installer(update=True, piped=True)
         self.assertEqual(result.returncode, 0, result.text)
         self.assertEqual((self.root / "urls").read_text().splitlines(), [
@@ -221,6 +226,36 @@ exec "$VK_TEST_CURL" "${args[@]}"
             "https://gitee.vk168.top/package.json",
             "https://gitee.vk168.top/releases/9.9.9/vk-ssl-auto-deploy-linux-amd64",
         ])
+
+    def test_official_failover(self):
+        main = "https://gitee.vk168.top"
+        cdn = "https://gitee.cdn.vk168.top"
+        release = "/releases/9.9.9/vk-ssl-auto-deploy-linux-amd64"
+        self.route_official_urls()
+        for start, failed, expected in [
+            (main, main, [main+"/install.sh", cdn+"/install.sh", cdn+"/package.json", cdn+release]),
+            (main, main+"/package.json", [main+"/package.json", cdn+"/package.json", cdn+release]),
+            (cdn, cdn+"/releases", [cdn+"/package.json", cdn+release, main+release]),
+        ]:
+            with self.subTest(failed=failed):
+                self.env["VK_SSL_DOWNLOAD_BASE"] = start + "/"
+                self.env["VK_TEST_FAIL"] = failed
+                urls = self.root / "urls"
+                urls.write_text("")
+                result = self.run_installer(update=failed == main, piped=True)
+                self.assertEqual(result.returncode, 0, result.text)
+                self.assertEqual(urls.read_text().splitlines(), expected)
+                source = self.root / "service.d" / "vk-ssl-download.conf"
+                self.assertIn("VK_SSL_DOWNLOAD_BASE=" + expected[-1].removesuffix(release), source.read_text())
+
+    def test_both_sites_down_preserves_installation(self):
+        self.route_official_urls("/releases/")
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len((self.root / "urls").read_text().splitlines()), 3)
+        self.assertEqual(self.state()["phase"], "error")
+        self.assertEqual((self.root / "install" / "vk-ssl-auto-deploy").read_bytes(), self.old_binary)
+        self.assertFalse((self.root / "systemctl.log").exists())
 
     def test_install_redirect_and_percentage(self):
         self.mode = "progress"
