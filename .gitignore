@@ -11,3 +11,7 @@ cert-backup/
 .claude/
 releases/
 server.exe
+
+# 本机 CDN 整站刷新脚本
+/refresh-cdn.bat
+/scripts/refresh-cdn.ps1
