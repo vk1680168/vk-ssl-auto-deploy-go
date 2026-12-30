@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -120,6 +121,7 @@ class InstallerTest(unittest.TestCase):
         self.base = f"http://127.0.0.1:{self.server.server_port}"
         self.env = dict(os.environ, VK_TEST_ROOT=posix(self.root),
                         VK_SSL_INSTALL_DIR=posix(self.root / "install"),
+                        VK_SSL_BACKUP_DIR=posix(self.root / "backups"),
                         VK_SSL_SERVICE_FILE=posix(self.root / "service"),
                         VK_SSL_COMMAND_PATH=posix(self.root / "vk-ssl"),
                         VK_SSL_STATE_PATH=posix(self.root / "state.json"),
@@ -131,13 +133,15 @@ class InstallerTest(unittest.TestCase):
         self.env.pop("VK_SSL_LOCK_HELD", None)
         self.env.pop("VK_SSL_TARGET_VERSION", None)
         self.env.pop("VK_SSL_DOWNLOAD_BASE", None)
+        if os.name == "nt":
+            self.write_tool("python3", f'exec "{posix(sys.executable)}" "$@"\n')
         self.write_tool("id", 'echo 0\n')
         self.write_tool("uname", 'if [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi\n')
         self.write_tool("flock", '[ "${VK_TEST_LOCK_BUSY:-0}" != 1 ]\n')
         self.write_tool("systemctl", r'''printf '%s\n' "$*" >> "$VK_TEST_ROOT/systemctl.log"
 case "$1" in
   is-active) [ -f "$VK_TEST_ROOT/active" ] ;;
-  restart) touch "$VK_TEST_ROOT/active" ;;
+  start|restart) touch "$VK_TEST_ROOT/active" ;;
   stop) rm -f "$VK_TEST_ROOT/active" ;;
   *) exit 0 ;;
 esac
@@ -390,12 +394,78 @@ exec "$VK_TEST_CURL" "${args[@]}"
         self.assertEqual(self.state()["phase"], "error")
         self.assertEqual(self.state()["taskId"], "fixture-task")
 
-    def test_legacy_and_unknown_versions_block_both_entrypoints_without_download(self):
+    def legacy_data(self, version="2.5.7"):
+        old = self.old_install(version)
+        config = old.parent / "config.json"
+        config.write_text('{"password":"preserved","certSaveDir":"../my certificates"}')
+        cert = self.root / "my certificates" / "example.key"
+        cert.parent.mkdir(exist_ok=True)
+        cert.write_bytes(b"fixture key")
+        return old, config, cert
+
+    def test_legacy_migration_both_entrypoints(self):
+        for update, version in [(False, "2.5.7"), (True, "v2.9.9"), (True, "3.0.0-rc.1")]:
+            with self.subTest(version=version):
+                old, config, cert = self.legacy_data(version)
+                original = config.read_bytes()
+                result = self.run_installer(update=update, piped=True)
+                self.assertEqual(result.returncode, 0, result.text)
+                self.assertEqual(self.state()["phase"], "done")
+                self.assertEqual(old.read_bytes(), self.binary)
+                self.assertEqual(config.read_bytes(), original)
+                self.assertEqual(cert.read_bytes(), b"fixture key")
+                self.assertFalse((self.root / "nginx-setup.args").exists())
+                backup, = [b for b in (self.root / "backups").iterdir()
+                           if (b / "program").read_bytes() == self.old_binary]
+                self.assertEqual((backup / "config.json").read_bytes(), original)
+                self.assertEqual((backup / "certificates" / cert.name).read_bytes(), b"fixture key")
+                self.assertEqual((backup / "service").read_bytes(), (self.root / "service").read_bytes())
+                if os.name != "nt":
+                    self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
+
+    def test_legacy_failure_restores_data_and_service(self):
+        old, config, cert = self.legacy_data()
+        original = config.read_bytes()
+        source = self.root / "service.d" / "vk-ssl-download.conf"
+        source.parent.mkdir()
+        source.write_text("old download site")
+        self.binary = self.binary.replace(b'  *" status "*) ;;', b'''  *" status "*)
+    echo changed > "$VK_SSL_INSTALL_DIR/config.json"
+    echo changed > "$VK_TEST_ROOT/my certificates/example.key" ;;''')
+        self.env["VK_TEST_HEALTH_FAIL"] = "1"
+        result = self.run_installer(update=True)
+        self.assertNotEqual(result.returncode, 0, result.text)
+        self.assertEqual(self.state()["phase"], "error")
+        self.assertIn("已恢复旧程序", self.state()["message"])
+        self.assertEqual(old.read_bytes(), self.old_binary)
+        self.assertEqual(config.read_bytes(), original)
+        self.assertEqual(cert.read_bytes(), b"fixture key")
+        self.assertEqual(source.read_text(), "old download site")
+        self.assertTrue((self.root / "active").exists())
+        self.assertFalse((self.root / "vk-ssl").exists())
+
+    def test_legacy_download_and_backup_failures_do_not_replace_binary(self):
+        old, config, cert = self.legacy_data()
+        self.mode = "truncated"
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0, result.text)
+        self.assertFalse((self.root / "systemctl.log").exists())
+        self.mode = "normal"
+        config.write_text("{broken")
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0, result.text)
+        self.assertEqual(self.state()["phase"], "error")
+        self.assertTrue((self.root / "active").exists())
+        self.assertEqual(config.read_text(), "{broken")
+        self.assertEqual(cert.read_bytes(), b"fixture key")
+        self.assertEqual(old.read_bytes(), self.old_binary)
+
+    def test_unknown_versions_block_both_entrypoints_without_download(self):
         config = self.root / "config.json"
         config.write_text('{"password":"preserved"}')
         cert = self.root / "certificate.pem"
         cert.write_text("preserved certificate")
-        for version in ("2.6.0", "2.9.9", "v2.9.9", "3.0.0-rc.1", "v3.0.0-rc.1+build", "dev", "3.0", "03.0.0"):
+        for version in ("dev", "3.0", "03.0.0"):
             old = self.old_install(version)
             for update in (False, True):
                 with self.subTest(version=version, update=update):

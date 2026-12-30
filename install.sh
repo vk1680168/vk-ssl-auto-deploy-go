@@ -48,7 +48,8 @@ BIN_PATH="${INSTALL_DIR}/${BIN_NAME}"
 IS_UPGRADE=false
 if [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; then IS_UPGRADE=true; fi
 
-# Keep this offline gate identical in install.sh and update.sh (both support curl | bash).
+# 两个入口都先离线拒绝无法识别的版本。旧版本迁移只由 install.sh 执行。
+LEGACY_VERSION=''
 auto_update_supported() {
   local pattern='^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
   [[ "$1" =~ $pattern ]] || return 2
@@ -67,7 +68,7 @@ check_installed_version() {
   else
     local result=$?
     [ "$result" -ne 2 ] || error "无法识别当前版本，不支持自动升级。请备份配置和证书，手动卸载旧程序后重新安装。"
-    error "当前版本为 ${installed}，低于 3.0.0，不支持自动升级。请备份配置和证书，手动卸载旧程序后重新安装。"
+    LEGACY_VERSION="$installed"
   fi
 }
 
@@ -102,15 +103,151 @@ health_check() {
   done
   return 1
 }
+# 旧版与新版使用同一个 systemd 单元。保留自定义启动参数，只卸载旧程序。
+LEGACY_BACKUP='' CERT_DIR='' SAVED_CONFIG=''
+LEGACY_STARTED=false LEGACY_READY=false LEGACY_ENABLE=false RESTART_ATTEMPTED=false
+WRAPPER='' WRAPPER_CHANGED=false
+
+# 正在运行的旧服务可能指定了非默认配置文件和端口。
+legacy_arguments() {
+  local pid arg next='' config='' port='' host=127.0.0.1
+  pid=$(systemctl show -p MainPID --value "$SERVICE_NAME") || return 0
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ -r "/proc/$pid/cmdline" ] || return 0
+  while IFS= read -r -d '' arg; do
+    if [ -n "$next" ]; then arg="$next=$arg"; next=''; fi
+    case "$arg" in
+      -config|--config|-port|--port|-host|--host) next="$arg" ;;
+      -config=*|--config=*) config="${arg#*=}" ;;
+      -port=*|--port=*) port="${arg#*=}" ;;
+      -host=*|--host=*) host="${arg#*=}" ;;
+    esac
+  done < "/proc/$pid/cmdline"
+  if [ -n "$config" ] && [ -z "${VK_SSL_CONFIG_PATH:-}" ]; then
+    if [[ "$config" != /* ]]; then config="$(readlink -f "/proc/$pid/cwd")/$config"; fi
+    CONFIG_PATH="$config"
+  fi
+  if [ -z "${VK_SSL_HEALTH_ADDR:-}" ]; then
+    case "$host" in ''|0.0.0.0) host=127.0.0.1 ;; ::) host='[::1]' ;; *:*) host="[$host]" ;; esac
+    HEALTH_ADDR="http://$host:${port:-16001}"
+  fi
+}
+
+legacy_cert_dir() {
+  if command -v python3 >/dev/null; then
+    python3 -I -c 'import json,sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    path = json.load(f).get("certSaveDir") or "/vk-cert"
+if not isinstance(path, str) or any(ord(c) < 32 for c in path):
+    raise SystemExit(1)
+print(path)' "$CONFIG_PATH"
+  elif command -v jq >/dev/null; then
+    jq -er '(.certSaveDir // "/vk-cert") | strings | select(test("[[:cntrl:]]") | not)' "$CONFIG_PATH"
+  else
+    warn "读取旧配置需要 python3 或 jq"
+    return 1
+  fi
+}
+
+backup_entry() {
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    [ -f "$1" ] || error "迁移路径不是普通文件: $1"
+    cp -a -- "$1" "$LEGACY_BACKUP/$2"
+  fi
+}
+
+prepare_legacy() {
+  local root="${VK_SSL_BACKUP_DIR:-/root}" cert
+  if [ "$PREVIOUS_ACTIVE" = true ]; then legacy_arguments; fi
+  [ -f "$CONFIG_PATH" ] || error "找不到旧配置，请用 VK_SSL_CONFIG_PATH 指定实际配置文件: $CONFIG_PATH"
+  [ ! -L "$BIN_PATH" ] || error "旧程序为符号链接，请手动迁移"
+  mkdir -p "$root"
+  LEGACY_BACKUP=$(mktemp -d "$root/vk-ssl-migration.XXXXXX")
+  chmod 700 "$LEGACY_BACKUP"
+  systemctl is-enabled --quiet "$SERVICE_NAME" 2>/dev/null || LEGACY_ENABLE=true
+  LEGACY_STARTED=true
+  if [ "$PREVIOUS_ACTIVE" = true ]; then systemctl stop "$SERVICE_NAME"; fi
+
+  # 停止写入后再取快照，所有备份完成前不动原文件。
+  SAVED_CONFIG=$(readlink -f "$CONFIG_PATH")
+  cp -a -- "$SAVED_CONFIG" "$LEGACY_BACKUP/config.json"
+  cert=$(legacy_cert_dir) || error "无法解析旧配置中的证书目录，已中止迁移"
+  cert="${cert:-/vk-cert}"
+  if [[ "$cert" != /* ]]; then cert="$(dirname "$CONFIG_PATH")/$cert"; fi
+  CERT_DIR=$(realpath -m -- "$cert")
+  if [ "$CERT_DIR" = / ] || [[ "$(realpath "$LEGACY_BACKUP")/" == "$CERT_DIR/"* ]] ||
+     [[ "$(realpath "$INSTALL_DIR")/" == "$CERT_DIR/"* ]]; then
+    error "证书目录不能包含程序或迁移备份目录，请检查 certSaveDir 和 VK_SSL_BACKUP_DIR"
+  fi
+  if [ -e "$CERT_DIR" ]; then
+    [ -d "$CERT_DIR" ] || error "无效的证书目录: $CERT_DIR"
+    cp -a -- "$CERT_DIR" "$LEGACY_BACKUP/certificates"
+  fi
+  printf '%s\n' "$SAVED_CONFIG" "$CERT_DIR" > "$LEGACY_BACKUP/paths.txt"
+  backup_entry "$SERVICE_FILE" service
+  backup_entry "$SOURCE_FILE" source
+  backup_entry "$COMMAND_PATH" command
+  cp -a -- "$BIN_PATH" "$LEGACY_BACKUP/program"
+  cmp -s "$BIN_PATH" "$LEGACY_BACKUP/program" || error "旧程序备份校验失败"
+  info "已备份 $LEGACY_VERSION 程序、配置、证书及服务文件: $LEGACY_BACKUP"
+  LEGACY_READY=true
+  # 下面的同目录原子替换一次完成旧程序卸载和新程序安装。
+}
+
+restore_entry() {
+  local src="$LEGACY_BACKUP/$1" dest="$2" tmp
+  if [ ! -e "$src" ] && [ ! -L "$src" ]; then
+    rm -f -- "$dest" || return 1
+    return 0
+  fi
+  tmp=$(mktemp "$(dirname "$dest")/.vk-ssl-restore.XXXXXX") || return 1
+  if cp -aT --remove-destination -- "$src" "$tmp" && mv -fT -- "$tmp" "$dest"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+rollback_legacy() {
+  local failed=false
+  if [ "$LEGACY_READY" = true ]; then
+    # 即使新服务处于自动重启等待期，也要取消重启再恢复文件。
+    if [ "$RESTART_ATTEMPTED" = true ]; then systemctl stop "$SERVICE_NAME" || return 1; fi
+    if [ "$LEGACY_ENABLE" = true ] && systemctl is-enabled --quiet "$SERVICE_NAME" 2>/dev/null; then
+      systemctl disable "$SERVICE_NAME" || failed=true
+    fi
+    restore_entry program "$BIN_PATH" || failed=true
+    if [ ! -e "$LEGACY_BACKUP/service" ]; then restore_entry service "$SERVICE_FILE" || failed=true; fi
+    if [ "$SOURCE_CHANGED" = true ]; then restore_entry source "$SOURCE_FILE" || failed=true; fi
+    if [ "$WRAPPER_CHANGED" = true ]; then restore_entry command "$COMMAND_PATH" || failed=true; fi
+    if ! cmp -s "$LEGACY_BACKUP/config.json" "$SAVED_CONFIG"; then
+      restore_entry config.json "$SAVED_CONFIG" || failed=true
+    fi
+    if [ -d "$LEGACY_BACKUP/certificates" ] &&
+       ! diff -qr --no-dereference "$LEGACY_BACKUP/certificates" "$CERT_DIR" >/dev/null 2>&1; then
+      cp -a -- "$LEGACY_BACKUP/certificates/." "$CERT_DIR/" || failed=true
+    fi
+    systemctl daemon-reload || failed=true
+  fi
+  if [ "$PREVIOUS_ACTIVE" = true ] && ! systemctl is-active --quiet "$SERVICE_NAME"; then
+    systemctl start "$SERVICE_NAME" && systemctl is-active --quiet "$SERVICE_NAME" || failed=true
+  fi
+  [ "$failed" = false ]
+}
+
 cleanup() {
   local result=$? message="${FAILURE_MESSAGE:-安装或更新失败，旧程序未被替换}"
-  trap - EXIT INT TERM
+  trap - EXIT
+  trap '' INT TERM
   set +e
   if [ -n "$DOWNLOAD_PID" ]; then kill "$DOWNLOAD_PID" 2>/dev/null; wait "$DOWNLOAD_PID" 2>/dev/null; fi
   finish_progress
   if [ "$SUCCESS" != true ]; then
     [ "$result" -ne 0 ] || result=1
-    if [ "$SOURCE_CHANGED" = true ]; then
+    if [ "$LEGACY_STARTED" = true ]; then
+      if rollback_legacy; then
+        message="旧版迁移失败，已恢复旧程序及原服务状态。原因：${FAILURE_MESSAGE:-迁移步骤执行失败}"
+      else
+        message="旧版迁移失败，自动回滚未完成，请检查服务并使用备份恢复: $LEGACY_BACKUP"
+      fi
+    elif [ "$SOURCE_CHANGED" = true ]; then
       if [ -n "$SOURCE_BACKUP" ]; then mv -f "$SOURCE_BACKUP" "$SOURCE_FILE" || warn "请手动恢复下载配置: $SOURCE_BACKUP"
       else rm -f -- "$SOURCE_FILE"; fi
       systemctl daemon-reload
@@ -128,10 +265,11 @@ cleanup() {
         fi
       else message="更新失败，自动回滚失败，请使用备份恢复: $BACKUP_PATH"; fi
       [ -z "$rollback" ] || rm -f -- "$rollback"
-    elif [ "$REPLACED" = true ]; then message="安装失败，服务未通过检查，请查看服务日志"; fi
+    elif [ "$REPLACED" = true ] && [ "$LEGACY_STARTED" != true ]; then message="安装失败，服务未通过检查，请查看服务日志"; fi
     write_state error 0 "$DOWNLOADED" "$TOTAL_BYTES" "$message"
     printf '[ERROR] %s\n' "$message" >&2
   fi
+  [ -z "$WRAPPER" ] || rm -f -- "$WRAPPER"
   [ -z "$TMP_BIN" ] || rm -f -- "$TMP_BIN"
   [ -z "$SOURCE_TEMP" ] || rm -f -- "$SOURCE_TEMP"
   [ -z "$HEADERS" ] || rm -f -- "$HEADERS"
@@ -143,7 +281,11 @@ trap 'exit 143' TERM
 write_state init 0 0 0 "初始化安装/更新任务"
 if [ "$IS_UPGRADE" = true ]; then
   check_installed_version
-  info "检测到已有安装，将执行升级流程"
+  if [ -n "$LEGACY_VERSION" ]; then
+    warn "检测到旧版 $LEGACY_VERSION，将自动备份、卸载旧程序并重新安装，保留原配置和证书"
+  else
+    info "检测到已有安装，将执行升级流程"
+  fi
 elif [ "$UPDATE_ONLY" = true ]; then error "未检测到已安装程序，请先执行 install.sh"; fi
 if command -v curl >/dev/null; then DOWNLOADER=curl
 elif command -v wget >/dev/null; then DOWNLOADER=wget
@@ -278,11 +420,15 @@ fi
 info "下载完成，程序版本检查通过"
 if [ "$IS_UPGRADE" = true ]; then
   systemctl is-active --quiet "$SERVICE_NAME" && PREVIOUS_ACTIVE=true
-  BACKUP_PATH="${BIN_PATH}.bak.$(date +%Y%m%d%H%M%S).$$"
-  cp -p "$BIN_PATH" "$BACKUP_PATH"
-  info "已备份旧版本: $BACKUP_PATH"
+  if [ -n "$LEGACY_VERSION" ]; then
+    prepare_legacy
+  else
+    BACKUP_PATH="${BIN_PATH}.bak.$(date +%Y%m%d%H%M%S).$$"
+    cp -p "$BIN_PATH" "$BACKUP_PATH"
+    info "已备份旧版本: $BACKUP_PATH"
+  fi
 fi
-mv -f "$TMP_BIN" "$BIN_PATH"; TMP_BIN=''; REPLACED=true
+mv -fT "$TMP_BIN" "$BIN_PATH"; TMP_BIN=''; REPLACED=true
 info "已替换可执行文件: $BIN_PATH"
 
 # Preserve existing custom port/config arguments in the unit.
@@ -311,7 +457,7 @@ if [ ! -f "$SOURCE_FILE" ] || ! grep -Fxq "Environment=\"VK_SSL_DOWNLOAD_BASE=$D
   SOURCE_TEMP=$(mktemp "${SERVICE_FILE}.d/.download.XXXXXX")
   printf '[Service]\nEnvironment="VK_SSL_DOWNLOAD_BASE=%s"\n' "$DOWNLOAD_BASE" > "$SOURCE_TEMP"
   chmod 644 "$SOURCE_TEMP"
-  if [ -f "$SOURCE_FILE" ]; then
+  if [ -f "$SOURCE_FILE" ] && [ "$LEGACY_READY" != true ]; then
     SOURCE_BACKUP=$(mktemp "${SERVICE_FILE}.d/.previous.XXXXXX")
     cp -p "$SOURCE_FILE" "$SOURCE_BACKUP"
   fi
@@ -323,21 +469,27 @@ write_state restarting 100 "$DOWNLOADED" "$TOTAL_BYTES" "正在重启服务"
 info "正在重启服务: ${SERVICE_NAME} ..."
 systemctl daemon-reload
 systemctl enable "$SERVICE_NAME"
+RESTART_ATTEMPTED=true
 systemctl restart "$SERVICE_NAME"
 if ! health_check; then error "服务未通过接口检查"; fi
 mkdir -p "$(dirname "$COMMAND_PATH")"
 WRAPPER=$(mktemp "$(dirname "$COMMAND_PATH")/.vk-ssl-command.XXXXXX")
 printf '#!/bin/sh\nexec "%s" cli "$@"\n' "$BIN_PATH" > "$WRAPPER"
 chmod 755 "$WRAPPER"
-mv -f "$WRAPPER" "$COMMAND_PATH"
+WRAPPER_CHANGED=true
+mv -fT "$WRAPPER" "$COMMAND_PATH"; WRAPPER=''
 
 write_state done 100 "$DOWNLOADED" "$TOTAL_BYTES" "更新完成，服务已启动成功"
 SUCCESS=true
 [ -z "$SOURCE_BACKUP" ] || rm -f -- "$SOURCE_BACKUP"
 info "服务启动成功！"
-info "正在自动检测并测试 Nginx，已有配置将保留..."
-if ! "$BIN_PATH" cli --config "$CONFIG_PATH" --addr "$HEALTH_ADDR" --timeout 2m nginx setup --auto </dev/null; then
-  warn "Nginx 自动配置未完成，不影响安装成功。可进入 vk-ssl → Nginx管理 → 设置 Nginx 目录手动设置。"
+if [ "$LEGACY_READY" = true ]; then
+  info "旧版迁移完成，保留原配置和证书。备份目录: $LEGACY_BACKUP"
+else
+  info "正在自动检测并测试 Nginx，已有配置将保留..."
+  if ! "$BIN_PATH" cli --config "$CONFIG_PATH" --addr "$HEALTH_ADDR" --timeout 2m nginx setup --auto </dev/null; then
+    warn "Nginx 自动配置未完成，不影响安装成功。可进入 vk-ssl → Nginx管理 → 设置 Nginx 目录手动设置。"
+  fi
 fi
 printf '\n========================================\n' >&2
 if [ "$IS_UPGRADE" = true ]; then info "升级完成！"; else info "安装完成！"; fi

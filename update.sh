@@ -33,7 +33,8 @@ bootstrap_state() {
 }
 error() { bootstrap_state error "$*"; printf '[ERROR] %s\n' "$*" >&2; exit 1; }
 
-# Keep this offline gate identical in install.sh and update.sh (both support curl | bash).
+# 两个入口都先离线拒绝无法识别的版本。旧版本迁移只由 install.sh 执行。
+LEGACY_VERSION=''
 auto_update_supported() {
   local pattern='^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
   [[ "$1" =~ $pattern ]] || return 2
@@ -52,7 +53,7 @@ check_installed_version() {
   else
     local result=$?
     [ "$result" -ne 2 ] || error "无法识别当前版本，不支持自动升级。请备份配置和证书，手动卸载旧程序后重新安装。"
-    error "当前版本为 ${installed}，低于 3.0.0，不支持自动升级。请备份配置和证书，手动卸载旧程序后重新安装。"
+    LEGACY_VERSION="$installed"
   fi
 }
 TMP_SCRIPT=''
@@ -72,7 +73,11 @@ trap 'exit 143' TERM
 bootstrap_state starting "正在检查已安装版本"
 if [ ! -e "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ]; then error "未检测到已安装程序，请先执行 install.sh"; fi
 check_installed_version
-bootstrap_state starting "正在获取更新脚本"
+if [ -n "$LEGACY_VERSION" ]; then
+  bootstrap_state starting "检测到旧版 $LEGACY_VERSION，正在获取迁移脚本"
+else
+  bootstrap_state starting "正在获取更新脚本"
+fi
 TMP_SCRIPT=$(mktemp)
 fetch_installer() {
   if command -v curl >/dev/null; then

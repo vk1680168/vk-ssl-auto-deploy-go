@@ -43,11 +43,11 @@ curl -fsSL https://gitee.cdn.vk168.top/install.sh | bash
 - 服务通过健康检查后，自动检测 Nginx 并执行配置测试，测试通过才保存 Nginx 路径
 - 在交互终端中安装成功后，自动进入 `vk-ssl` 中文数字菜单
 
-安装时已有的 Nginx 路径会保留。未检测到 Nginx、配置测试失败或路径保存失败时，会提示手动设置，不影响程序安装成功；可运行 `vk-ssl`，进入“6. Nginx管理 → 1. 设置 Nginx 目录”。
+从 3.0.0 以下版本迁移时会跳过 Nginx 自动配置，保留原配置文件。其他安装也会保留已有的 Nginx 路径。未检测到 Nginx、配置测试失败或路径保存失败时，会提示手动设置，不影响程序安装成功；可运行 `vk-ssl`，进入“6. Nginx管理 → 1. 设置 Nginx 目录”。
 
 如果检测到已有 **3.0.0 或以上版本**，会自动执行升级流程：保持旧服务运行并下载新版本，检查下载长度和程序版本，备份并替换程序，再重启服务。新服务通过接口及版本检查后才报告成功；失败时尝试恢复旧程序及原来的运行状态。已有 systemd 服务配置会保留。
 
-**低于 3.0.0 的旧版本禁止自动升级，必须手动卸载旧程序后重新安装。** Web、终端和脚本会提示重装；脚本还会把提示写入旧后台能够读取的更新状态文件。版本无法识别时也会拒绝覆盖。`v` 前缀受支持，`3.0.0-rc.1` 等 3.0.0 预发布版本仍需手动重装。
+**低于 3.0.0 的版本可以用新版 `install.sh` 或 `update.sh` 自动迁移，无需先卸载。** 脚本支持带 `v` 的版本号，`3.0.0-rc.1` 等 3.0.0 预发布版本也走迁移流程。无法识别版本时会拒绝覆盖。详见下方「旧版本自动迁移」。
 
 安装完成后常用命令：
 
@@ -60,7 +60,7 @@ systemctl stop vk-ssl-auto-deploy      # 停止服务
 
 ### 切换到自建下载站
 
-如果旧版后台仍通过旧地址检查更新，已安装 **3.0.0 或以上版本** 的用户可用 root 执行一次以下命令，从下载站获取当前版本并保存下载地址。自定义端口或配置文件的用户需同时设置 `VK_SSL_HEALTH_ADDR` 和 `VK_SSL_CONFIG_PATH`。
+如果旧版后台仍通过旧地址检查更新，已安装程序的用户可用 root 执行一次以下命令，从下载站获取当前版本并保存下载地址。自定义端口或配置文件的用户需同时设置 `VK_SSL_HEALTH_ADDR` 和 `VK_SSL_CONFIG_PATH`。
 
 ```bash
 curl -fsSL https://gitee.vk168.top/update.sh | bash
@@ -74,43 +74,17 @@ curl -fsSL https://gitee.cdn.vk168.top/update.sh | bash
 
 新版后台检查更新时优先使用上次成功的站点。首选站点不可用或返回无效版本信息时，后台会尝试另一站。后台升级任务下载 `update.sh` 时也会自动切换。
 
-### 旧版本手动卸载后重新安装
+### 旧版本自动迁移
 
-以下步骤适用于标准 root 安装。保留原配置、证书、Nginx 配置备份及部署记录，只卸载服务和移走旧可执行文件。**自定义配置文件、`certSaveDir` 或 Nginx 配置位于其他目录时，请先单独备份这些文件。**
+从 2.5.7 等旧版本升级时，以 root 执行上方任一安装或升级命令即可。旧后台可能仍请求早期仓库地址，建议直接在终端运行新版脚本。迁移时需要 `python3` 或 `jq` 读取配置里的证书目录。若找不到旧配置、旧程序为符号链接，或证书目录包含程序目录或备份目录，脚本会停止迁移，保留旧程序。
 
-先备份（请在同一个 shell 中依次执行）：
+1. 保持旧服务运行，下载并校验 3.0.0 或以上版本的程序。
+2. 暂停旧服务，在 `/root/vk-ssl-migration.XXXXXX` 下备份旧程序、配置、证书目录以及已有的服务文件、下载站配置和终端命令。相对证书路径按配置文件所在目录解析。备份目录权限为 `0700`，可用 `VK_SSL_BACKUP_DIR` 指定备份的父目录。请预留足够空间，备份中包含私钥。
+3. 备份成功后，原子替换旧程序，复用原 systemd 服务参数，启动新版并验证后台版本。失败时自动回滚，恢复原服务的运行或停止状态。备份保留在本机，确认迁移成功后再归档。
 
-```bash
-backup_dir=$(mktemp -d /root/vk-ssl-backup.XXXXXX)
-cp -a /vk-ssl "$backup_dir/program"
-if [ -d /vk-cert ]; then cp -a /vk-cert "$backup_dir/certificates"; fi
-if [ -f /etc/systemd/system/vk-ssl-auto-deploy.service ]; then
-  cp -a /etc/systemd/system/vk-ssl-auto-deploy.service "$backup_dir/service"
-fi
-systemctl cat vk-ssl-auto-deploy > "$backup_dir/service-effective.txt"
-printf '备份目录：%s\n' "$backup_dir"
-```
-
-确认备份成功后，停止并注销服务，再移走旧程序：
+2.5.7 的默认后台端口是 `6001`，3.2.1 的默认端口是 `16001`。如果没有显式指定端口，升级后请使用新端口，并检查反向代理及回调地址。正在运行的旧服务显式指定的端口和配置路径会沿用。自定义配置或端口的服务已经停止时，请明确传入原服务对应的参数，例如：
 
 ```bash
-systemctl stop vk-ssl-auto-deploy
-systemctl disable vk-ssl-auto-deploy
-rm -f /etc/systemd/system/vk-ssl-auto-deploy.service
-rm -f /etc/systemd/system/vk-ssl-auto-deploy.service.d/vk-ssl-download.conf
-systemctl daemon-reload
-mv /vk-ssl/vk-ssl-auto-deploy "$backup_dir/vk-ssl-auto-deploy.old"
-rm -f /usr/local/bin/vk-ssl
-```
-
-必须移走旧可执行文件；只删除服务文件后直接运行安装脚本，仍会被旧版检查拦截。不要删除整个 `/vk-ssl` 或 `/vk-cert` 目录。
-
-标准安装请从上方「Linux 一键安装」中任选一个可访问的站点，重新安装 3.0.0 或以上版本。
-
-如果原服务使用自定义端口、工作目录或 `-config` 参数，应在重新安装前恢复已备份的服务文件，并给安装脚本传入对应的健康检查地址和**绝对配置路径**。例如：
-
-```bash
-cp -a "$backup_dir/service" /etc/systemd/system/vk-ssl-auto-deploy.service
 curl -fsSL https://gitee.vk168.top/install.sh |
   VK_SSL_HEALTH_ADDR=http://127.0.0.1:18001 VK_SSL_CONFIG_PATH=/custom/config.json bash
 ```
