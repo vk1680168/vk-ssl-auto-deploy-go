@@ -29,7 +29,7 @@ curl -fsSL https://gitee.vk168.top/install.sh | bash
 主站无法连接时使用 CDN：
 
 ```bash
-curl -fsSL https://gitee.cdn.vk168.top/install.sh | VK_SSL_DOWNLOAD_BASE=https://gitee.cdn.vk168.top bash
+curl -fsSL https://gitee.cdn.vk168.top/install.sh | bash
 ```
 
 首次获取脚本需要选择可访问的地址。脚本启动后，获取版本信息、更新脚本或程序失败时会自动尝试另一站。程序下载重试时保持目标版本和 CPU 架构不变。安装成功后保存可用站点，供后台和终端升级优先使用。
@@ -69,7 +69,7 @@ curl -fsSL https://gitee.vk168.top/update.sh | bash
 主站无法连接时，改用以下命令：
 
 ```bash
-curl -fsSL https://gitee.cdn.vk168.top/update.sh | VK_SSL_DOWNLOAD_BASE=https://gitee.cdn.vk168.top bash
+curl -fsSL https://gitee.cdn.vk168.top/update.sh | bash
 ```
 
 新版后台检查更新时优先使用上次成功的站点。首选站点不可用或返回无效版本信息时，后台会尝试另一站。后台升级任务下载 `update.sh` 时也会自动切换。
