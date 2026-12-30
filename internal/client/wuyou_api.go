@@ -8,20 +8,19 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"vk-ssl-auto-deploy-go/internal/config"
 	"vk-ssl-auto-deploy-go/internal/util"
 )
 
-// BaseURL 无忧SSL API基础URL
-const BaseURL = "https://openapi-ssl.openai-vip.com/http"
-
 // WuyouAPIClient 无忧SSL API客户端
 type WuyouAPIClient struct {
-	config     *config.Config
-	httpClient *http.Client
-	baseURL    string
+	config        *config.Config
+	httpClient    *http.Client
+	baseURLs      []string
+	preferredHost atomic.Int32
 }
 
 // NewWuyouAPIClient 创建新的API客户端
@@ -31,8 +30,78 @@ func NewWuyouAPIClient(cfg *config.Config) *WuyouAPIClient {
 		httpClient: &http.Client{
 			Timeout: 60 * time.Second,
 		},
-		baseURL: BaseURL,
+		// 按优先级排列，新增备用地址时追加到末尾。
+		baseURLs: []string{
+			"https://openapi-ssl.openai-vip.com/http",
+			"https://6.api.vk168.top/http",
+		},
 	}
+}
+
+type apiResponse interface {
+	successful() bool
+}
+
+func (r *CertListResponse) successful() bool     { return r.Code == 0 }
+func (r *CertDownloadResponse) successful() bool { return r.Code == 0 }
+
+// postJSON 从上次成功的地址开始，网络异常、超时或 HTTP 5xx 时最多轮询一圈。
+func (c *WuyouAPIClient) postJSON(path string, req any, result apiResponse) error {
+	if len(c.baseURLs) == 0 {
+		return errors.New("无可用的 SSL API 地址")
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+
+	var lastErr error
+	start := int(c.preferredHost.Load())
+	for offset := range c.baseURLs {
+		index := (start + offset) % len(c.baseURLs)
+		baseURL := c.baseURLs[index]
+		resp, err := c.httpClient.Post(baseURL+path, "application/json", bytes.NewReader(body))
+		if err != nil {
+			if resp != nil { // 重定向被拒绝
+				return err
+			}
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("%s%s 返回 HTTP %s", baseURL, path, resp.Status)
+			if resp.StatusCode < 500 || resp.StatusCode >= 600 {
+				return lastErr
+			}
+			continue
+		}
+
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		// 区分显式的 code: 0 与缺失或为 null 的业务码。
+		var status struct {
+			Code *int `json:"code"`
+		}
+		if err := json.Unmarshal(data, &status); err != nil {
+			return err
+		}
+		if status.Code == nil {
+			return errors.New("SSL API 响应缺少有效的 code 字段")
+		}
+		if err := json.Unmarshal(data, result); err != nil {
+			return err
+		}
+		if result.successful() {
+			c.preferredHost.Store(int32(index))
+		}
+		return nil
+	}
+	return lastErr
 }
 
 // CertListRequest 获取证书列表请求
@@ -117,29 +186,13 @@ func (c *WuyouAPIClient) getCertList(pageIndex, pageSize int, filterConfiguredDo
 		}
 	}
 
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := c.httpClient.Post(c.baseURL+"/api/listCert", "application/json", bytes.NewReader(body))
-	if err != nil {
+	var result CertListResponse
+	if err := c.postJSON("/api/listCert", req, &result); err != nil {
 		util.LogError("[API错误] 获取证书列表失败: %v", err)
 		return nil, err
 	}
-	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	var result CertListResponse
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, err
-	}
-
-	if result.Code == 0 {
+	if result.successful() {
 		util.LogSuccess("[API响应] 获取证书列表成功 - 共 %d 条记录", result.Data.Total)
 	} else {
 		util.LogError("[API错误] 获取证书列表失败: %s", result.Msg)
@@ -166,29 +219,13 @@ func (c *WuyouAPIClient) DownloadCerts(certIDs []string) (*CertDownloadResponse,
 		Key:     c.config.GetKey(),
 	}
 
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := c.httpClient.Post(c.baseURL+"/api/certDownload", "application/json", bytes.NewReader(body))
-	if err != nil {
+	var result CertDownloadResponse
+	if err := c.postJSON("/api/certDownload", req, &result); err != nil {
 		util.LogError("[API错误] 批量下载证书失败: %v", err)
 		return nil, err
 	}
-	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	var result CertDownloadResponse
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, err
-	}
-
-	if result.Code == 0 {
+	if result.successful() {
 		util.LogSuccess("[API响应] 批量下载证书成功 - %d 个证书", result.Data.Total)
 	} else {
 		util.LogError("[API错误] 批量下载证书失败: %s", result.Msg)
