@@ -1,6 +1,6 @@
 {
   "name": "vk-ssl-auto-deploy-go",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "downloadBase": "https://gitee.vk168.top",
   "private": true,
   "description": "SSL证书自动部署工具 - Go版本",
