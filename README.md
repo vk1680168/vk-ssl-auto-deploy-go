@@ -20,11 +20,19 @@ SSL 证书自动部署工具 - Go 语言版本
 
 ### Linux 一键安装（推荐）
 
+使用 root 执行以下两条命令中的一条。主站可访问时使用：
+
 ```bash
 curl -fsSL https://gitee.vk168.top/install.sh | bash
 ```
 
-安装、更新和后台版本检查默认使用自建下载站 `https://gitee.vk168.top`。程序按版本和 CPU 架构下载，无需连接代码仓库。
+主站无法连接时使用 CDN：
+
+```bash
+curl -fsSL https://gitee.cdn.vk168.top/install.sh | VK_SSL_DOWNLOAD_BASE=https://gitee.cdn.vk168.top bash
+```
+
+首次获取脚本需要选择可访问的地址。脚本启动后，获取版本信息、更新脚本或程序失败时会自动尝试另一站。程序下载重试时保持目标版本和 CPU 架构不变。安装成功后保存可用站点，供后台和终端升级优先使用。
 
 安装脚本会自动完成以下操作：
 
@@ -58,6 +66,14 @@ systemctl stop vk-ssl-auto-deploy      # 停止服务
 curl -fsSL https://gitee.vk168.top/update.sh | bash
 ```
 
+主站无法连接时，改用以下命令：
+
+```bash
+curl -fsSL https://gitee.cdn.vk168.top/update.sh | VK_SSL_DOWNLOAD_BASE=https://gitee.cdn.vk168.top bash
+```
+
+新版后台检查更新时优先使用上次成功的站点。首选站点不可用或返回无效版本信息时，后台会尝试另一站。后台升级任务下载 `update.sh` 时也会自动切换。
+
 ### 旧版本手动卸载后重新安装
 
 以下步骤适用于标准 root 安装。保留原配置、证书、Nginx 配置备份及部署记录，只卸载服务和移走旧可执行文件。**自定义配置文件、`certSaveDir` 或 Nginx 配置位于其他目录时，请先单独备份这些文件。**
@@ -89,11 +105,7 @@ rm -f /usr/local/bin/vk-ssl
 
 必须移走旧可执行文件；只删除服务文件后直接运行安装脚本，仍会被旧版检查拦截。不要删除整个 `/vk-ssl` 或 `/vk-cert` 目录。
 
-标准安装直接重新安装 3.0.0 或以上版本：
-
-```bash
-curl -fsSL https://gitee.vk168.top/install.sh | bash
-```
+标准安装请从上方「Linux 一键安装」中任选一个可访问的站点，重新安装 3.0.0 或以上版本。
 
 如果原服务使用自定义端口、工作目录或 `-config` 参数，应在重新安装前恢复已备份的服务文件，并给安装脚本传入对应的健康检查地址和**绝对配置路径**。例如：
 
@@ -480,7 +492,7 @@ releases/3.1.3/vk-ssl-auto-deploy-linux-arm64
 ```
 
 - 先上传两个程序及脚本，最后更新 `package.json`。每次发布使用新版本号，保留旧版本目录。Web 资源已嵌入程序，无需上传源码、配置、证书或私钥。
-- 参考 [Nginx 配置](scripts/nginx-proxy.conf) 中的下载站规则，确认站点 `root` 指向上传目录，并精确放行根目录的 `/package.json`。执行 `nginx -t` 通过后再重载。该配置不转发旧仓库路径，仍使用旧地址的机器请按上文“切换到自建下载站”操作。
+- 参考 [Nginx 配置](scripts/nginx-proxy.conf) 中的下载站规则，确认站点 `root` 指向上传目录，并精确放行根目录的 `/package.json`。执行 `nginx -t` 通过后再重载。本站会将旧路径 `/vk168/vk-ssl-auto-deploy-go/raw/master/` 下的版本文件和两个脚本映射到根目录，并将旧版 Linux 下载路径映射到对应版本的 `/releases/` 目录。直接请求其他域名的客户端不经过本站，若无法检查更新，请按上文“切换到自建下载站”操作。
 - 更换服务器时，只需修改项目 `package.json` 的 `downloadBase` 后重新打包，也可单次执行 `npm run build:download -- https://download.example.com/vk-ssl`。上传到对应目录后，已安装的机器执行一次新站的 `update.sh` 即可切换。旧站点需在迁移期间继续可用，或通知用户手动切换。
 
 也可以在安装或升级时覆盖根地址，变量应传给 `bash`：
@@ -490,7 +502,7 @@ base=https://download.example.com/vk-ssl
 curl -fsSL "$base/install.sh" | VK_SSL_DOWNLOAD_BASE="$base" bash
 ```
 
-脚本通过 `/etc/systemd/system/vk-ssl-auto-deploy.service.d/vk-ssl-download.conf` 保存下载根地址，供后台和终端后续升级使用。自定义 `VK_SSL_PACKAGE_JSON_URL`、`VK_SSL_RELEASE_BASE` 或 `VK_SSL_INSTALL_SCRIPT_URL` 仅覆盖本次脚本运行中的对应地址。下载站应使用可信的 HTTPS 地址。
+脚本通过 `/etc/systemd/system/vk-ssl-auto-deploy.service.d/vk-ssl-download.conf` 保存下载根地址，供后台和终端后续升级使用。只有上述主站和 CDN 根地址会互相切换，其他自建地址不会回退到公共下载站。自定义 `VK_SSL_PACKAGE_JSON_URL`、`VK_SSL_RELEASE_BASE` 或 `VK_SSL_INSTALL_SCRIPT_URL` 仅覆盖本次脚本运行中的对应地址，该项不自动切换。下载站应使用可信的 HTTPS 地址。
 
 ## 开发验证
 
