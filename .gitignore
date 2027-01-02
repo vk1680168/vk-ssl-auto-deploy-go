@@ -6,6 +6,7 @@ package-lock.json
 # 证书文件目录
 vk-cert/
 cert-backup/
+.cert-deploy.reload-pending
 
 .github/
 .claude/

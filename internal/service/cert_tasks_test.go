@@ -182,6 +182,75 @@ func TestCertTaskSaveAndPostDeploymentFailures(t *testing.T) {
 	}
 }
 
+func TestCertTaskRetriesReloadAfterRestart(t *testing.T) {
+	m := &taskAPI{rows: []client.CertItem{{ID: "a", Domains: []string{"a.example.com"}}}, response: downloadFor(t, "a")}
+	s := taskService(t, m)
+	s.config.NginxDir = filepath.Join(t.TempDir(), "missing-nginx")
+	first := s.ExecuteDeployTask()
+	if first.Success || first.Stats.DownloadedCerts != 1 || first.Nginx == nil || first.Nginx.Success {
+		t.Fatalf("expected save followed by failed reload: %+v", first)
+	}
+
+	// 新实例没有上次的任务历史。即使远端列表为空，也不能漏掉待重载任务。
+	s = NewCertService(s.config)
+	s.apiClient = &taskAPI{}
+	retry := s.ExecuteDeployTask()
+	if retry.Success || retry.Nginx == nil || retry.Nginx.Success {
+		t.Fatalf("failed retry was lost: %+v", retry)
+	}
+
+	nginx, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dump := filepath.Join(t.TempDir(), "nginx")
+	t.Setenv("VK_SSL_TEST_NGINX_DUMP", dump)
+	s.config.NginxDir = nginx
+	s.config.CallbackCommand = []string{"exit 7"}
+	s.apiClient = m
+	m.err = errors.New("unexpected download")
+	recovered := s.ExecuteDeployTask()
+	if !recovered.Success || recovered.Nginx == nil || !recovered.Nginx.Success ||
+		recovered.Stats.NeedUpdateCerts != 0 || recovered.Stats.DownloadedCerts != 0 || len(recovered.Callbacks) != 0 {
+		t.Fatalf("expected only a reload: %+v", recovered)
+	}
+	if command, err := os.ReadFile(dump + ".last-command"); err != nil || string(command) != "-s reload" {
+		t.Fatalf("wrong retry command: %s, %v", command, err)
+	}
+	if next := s.ExecuteDeployTask(); !next.Success || next.Nginx != nil {
+		t.Fatalf("successful retry was not cleared: %+v", next)
+	}
+}
+
+func TestCertTaskPendingReloadDoesNotBlockOtherRenewals(t *testing.T) {
+	m := &taskAPI{rows: []client.CertItem{{ID: "a", Domains: []string{"a.example.com"}}}, response: downloadFor(t, "a")}
+	s := taskService(t, m)
+	s.config.NginxDir = filepath.Join(t.TempDir(), "missing-nginx")
+	if r := s.ExecuteDeployTask(); r.Success || r.Stats.DownloadedCerts != 1 {
+		t.Fatalf("expected a pending reload: %+v", r)
+	}
+	m.rows = append(m.rows, client.CertItem{ID: "b", Domains: []string{"b.example.com"}})
+	m.response = downloadFor(t, "b")
+	r := s.ExecuteDeployTask()
+	if r.Success || r.Stats.DownloadedCerts != 1 || r.Stats.FailedCerts != 0 || len(r.Details) != 1 || r.Details[0].CertID != "b" {
+		t.Fatalf("expected only b to be saved despite reload failure: %+v", r)
+	}
+	if next := s.ExecuteDeployTask(); next.Success || next.Nginx == nil || next.Stats.NeedUpdateCerts != 0 {
+		t.Fatalf("pending reload lost after second save: %+v", next)
+	}
+}
+
+func TestCertTaskNoPendingReloadWhenNginxDisabled(t *testing.T) {
+	s := taskService(t, &taskAPI{rows: []client.CertItem{{ID: "a", Domains: []string{"a.example.com"}}}, response: downloadFor(t, "a")})
+	if r := s.ExecuteDeployTask(); !r.Success || r.Nginx == nil || r.Nginx.Code != NginxCodeSkipped {
+		t.Fatalf("expected normal save without Nginx: %+v", r)
+	}
+	s.config.NginxDir = filepath.Join(t.TempDir(), "missing-nginx")
+	if r := s.ExecuteDeployTask(); !r.Success || r.Nginx != nil {
+		t.Fatalf("unexpected retry after skipped reload: %+v", r)
+	}
+}
+
 func TestCertTaskRetainsBoundedHistory(t *testing.T) {
 	s := taskService(t, &taskAPI{})
 	var first string

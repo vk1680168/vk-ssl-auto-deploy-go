@@ -354,10 +354,11 @@ func certDomainKey(domains []string) string {
 	return strings.Join(names, ",")
 }
 
-// CertSaveOptions 保存证书时的额外校验。
+// CertSaveOptions 保存证书时的校验和部署选项。
 type CertSaveOptions struct {
 	RejectOlder      bool      // 拒绝比本地证书更早过期的证书
 	ExpectedNotAfter time.Time // 远端记录的到期时间，零值不校验
+	reloadMarker     string    // 仅自动部署任务在首次替换证书前记录待重载状态
 }
 
 // remoteExpireTolerance 证书到期时间允许早于远端记录的误差（远端记录可能只精确到天或存在时区差）。
@@ -450,6 +451,16 @@ func saveCertFilesLocked(certDir, fileName string, domains []string, certContent
 		}
 		originals[i] = original{data: data, exists: err == nil}
 	}
+	// 先记录再替换，避免进程在证书落盘后、重载前退出而丢失重试。
+	if opts.reloadMarker != "" {
+		f, err := os.OpenFile(opts.reloadMarker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return fmt.Errorf("记录待重载状态失败: %w", err)
+		}
+		if err := f.Close(); err != nil {
+			return fmt.Errorf("关闭待重载标记失败: %w", err)
+		}
+	}
 	for i, f := range files {
 		if err := os.Rename(temps[i], f.path); err != nil {
 			for j := 0; j < i; j++ {
@@ -458,6 +469,9 @@ func saveCertFilesLocked(certDir, fileName string, domains []string, certContent
 				} else {
 					os.Remove(files[j].path)
 				}
+			}
+			if opts.reloadMarker != "" {
+				os.Remove(opts.reloadMarker)
 			}
 			return fmt.Errorf("替换证书文件失败: %w", err)
 		}
@@ -587,10 +601,16 @@ func (s *CertService) runDeployTask(id string) (result *DeployResult) {
 		Details:   []CertDeployInfo{},
 	}
 
+	var pending bool
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			result.Success = false
 			result.Message = fmt.Sprintf("任务异常: %v", recovered)
+		} else if pending {
+			result.Success = false
+			result.Message += "；Nginx 仍待重载，将在下次任务重试"
+		} else if result.Nginx != nil && result.Stats.DownloadedCerts == 0 {
+			result.Message = "Nginx 重载重试成功；" + result.Message
 		}
 		result.EndTime = time.Now()
 		result.Duration = int(result.EndTime.Sub(result.StartTime).Seconds())
@@ -601,6 +621,34 @@ func (s *CertService) runDeployTask(id string) (result *DeployResult) {
 		util.LogInfo("────────────────────────────────────────────────────────────")
 		s.finishTask(id, result)
 	}()
+
+	// 一次重载覆盖整批证书。先处理历史失败，避免依赖远端 API 或本地有效期。
+	marker := filepath.Join(filepath.Dir(s.config.GetFilePath()), ".cert-deploy.reload-pending")
+	info, err := os.Lstat(marker)
+	if err != nil && !os.IsNotExist(err) {
+		result.Message = fmt.Sprintf("检查待重载状态失败: %v", err)
+		return result
+	}
+	pending = err == nil
+	reload := func() {
+		result.Nginx = s.nginxService.Reload()
+		if pending && result.Nginx.Code == NginxCodeSuccess {
+			if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
+				result.Error = fmt.Sprintf("清除待重载标记失败: %v", err)
+				util.LogError("%s", result.Error)
+				return
+			}
+			pending = false
+		}
+	}
+	if pending {
+		if !info.Mode().IsRegular() {
+			result.Message = "待重载标记不是普通文件: " + marker
+			return result
+		}
+		util.LogInfo("[重试] 上次证书部署未完成，重试重载 Nginx")
+		reload()
+	}
 
 	// 步骤1：获取证书列表
 	util.LogInfo("\n[步骤1] 获取证书列表...")
@@ -760,10 +808,17 @@ func (s *CertService) runDeployTask(id string) (result *DeployResult) {
 			}
 			fileName := GenerateFileName(requested.Domains)
 			if err == nil {
-				err = s.SaveCertFiles(fileName, requested.Domains, cert.CertData.Pem, cert.CertData.Key, CertSaveOptions{
+				opts := CertSaveOptions{
 					RejectOlder:      true,
 					ExpectedNotAfter: remoteTimestamp(requested.ExpireTime),
-				})
+				}
+				if !pending && strings.TrimSpace(s.config.GetNginxDir()) != "" {
+					opts.reloadMarker = marker
+				}
+				err = s.SaveCertFiles(fileName, requested.Domains, cert.CertData.Pem, cert.CertData.Key, opts)
+				if err == nil && opts.reloadMarker != "" {
+					pending = true
+				}
 			}
 			if err != nil {
 				result.Stats.FailedCerts++
@@ -801,10 +856,9 @@ func (s *CertService) runDeployTask(id string) (result *DeployResult) {
 	s.updateTask(id, "deploying", result.Stats)
 	if result.Stats.DownloadedCerts > 0 {
 		util.LogInfo("[步骤4] 重载Nginx配置...")
-		nginxResult := s.nginxService.Reload()
-		result.Nginx = nginxResult
+		reload()
 
-		switch nginxResult.Code {
+		switch result.Nginx.Code {
 		case NginxCodeSkipped:
 			util.LogDim("[步骤4] Nginx跳过重载\n")
 		case NginxCodeSuccess:
@@ -826,7 +880,7 @@ func (s *CertService) runDeployTask(id string) (result *DeployResult) {
 			result.Success = false
 		}
 	}
-	result.Message = fmt.Sprintf("任务完成 - 成功更新 %d 个证书，失败 %d 个", result.Stats.DownloadedCerts, result.Stats.FailedCerts)
+	result.Message = fmt.Sprintf("任务完成 - 成功保存 %d 个证书，失败 %d 个", result.Stats.DownloadedCerts, result.Stats.FailedCerts)
 	if !result.Success {
 		result.Message += "；存在失败，请检查下载、Nginx或回调日志"
 	}
